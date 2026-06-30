@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.streamlit/secrets.toml
+output/
+data/cache/
+.venv/
+venv/
+build/
+dist/
+install_test/
+release/

@@ -1,0 +1,82 @@
+universe:
+  exchange: NASDAQ
+  min_market_cap: 100000000000
+  max_symbols: 350
+  exclude_countries:
+    - China
+    - Hong Kong
+    - Macau
+  china_name_keywords:
+    - China
+    - Chinese
+    - Beijing
+    - Shanghai
+    - Shenzhen
+    - Guangzhou
+    - Hangzhou
+    - Baidu
+    - Alibaba
+    - JD.com
+    - Bilibili
+    - NetEase
+    - PDD
+    - Trip.com
+    - Futu
+    - Tencent
+    - Weibo
+    - NIO
+    - XPeng
+    - Li Auto
+    - ZTO
+    - Yum China
+    - iQIYI
+    - TAL Education
+    - New Oriental
+
+data:
+  provider: nasdaq
+  period: 2y
+  interval: 1d
+  batch_size: 60
+  pause_seconds: 0.10
+  download_retries: 2
+  nasdaq_workers: 4
+  request_timeout_seconds: 30
+  max_stale_calendar_days: 4
+
+monitor:
+  enabled_by_default: false
+  refresh_seconds: 300
+  output_path: output/signals_live.csv
+  write_output: true
+  keep_history_runs: 20
+
+patterns:
+  lookback_days: 180
+  pivot_window: 3
+  confirm_days: 25
+  breakout_buffer_pct: 0.01
+  min_rebound_pct: 0.04
+
+  inverse_head_shoulders:
+    max_shoulder_diff_pct: 0.12
+    max_neckline_diff_pct: 0.12
+    min_head_depth_pct: 0.06
+    min_pattern_depth_pct: 0.10
+
+  head_shoulders_top:
+    max_shoulder_diff_pct: 0.12
+    max_neckline_diff_pct: 0.12
+    min_head_height_pct: 0.06
+    min_pattern_depth_pct: 0.10
+
+  two_b:
+    consolidation_days: 8
+    max_box_range_pct: 0.08
+    break_pct: 0.01
+    reentry_buffer_pct: 0.002
+    require_break_close_outside: false
+
+chart:
+  days: 300
+  height: 720

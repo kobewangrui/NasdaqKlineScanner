@@ -1,0 +1,418 @@
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+import time
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+from scanner.charts import make_kline_chart
+from scanner.config import deep_get, load_config
+from scanner.data_sources import StockInfo, build_universe, fetch_ohlcv_batch
+from scanner.patterns import PatternSignal, scan_patterns
+from scanner.scan import signals_to_frame, summarize_data_freshness, write_signals
+
+
+PATTERN_OPTIONS = ["头肩底", "头肩顶", "2B底部假跌破", "2B顶部假突破"]
+
+
+@st.cache_data(ttl=60 * 60, show_spinner=False)
+def cached_universe(
+    min_market_cap: float,
+    max_symbols: int,
+    exclude_countries: tuple[str, ...],
+    china_name_keywords: tuple[str, ...],
+    timeout: int,
+) -> list[StockInfo]:
+    return build_universe(
+        min_market_cap=min_market_cap,
+        max_symbols=max_symbols,
+        exclude_countries=list(exclude_countries),
+        china_name_keywords=list(china_name_keywords),
+        timeout=timeout,
+    )
+
+
+@st.cache_data(ttl=15 * 60, show_spinner=False)
+def cached_histories(
+    symbols: tuple[str, ...],
+    period: str,
+    interval: str,
+    batch_size: int,
+    pause_seconds: float,
+    retries: int,
+    provider: str,
+    timeout: int,
+    workers: int,
+    refresh_key: int,
+) -> dict[str, pd.DataFrame]:
+    return fetch_ohlcv_batch(
+        list(symbols),
+        period=period,
+        interval=interval,
+        batch_size=batch_size,
+        pause_seconds=pause_seconds,
+        retries=retries,
+        provider=provider,
+        timeout=timeout,
+        workers=workers,
+    )
+
+
+def schedule_page_refresh(refresh_seconds: int) -> None:
+    refresh_ms = max(10, refresh_seconds) * 1000
+    components.html(
+        f"""
+        <script>
+        window.setTimeout(function() {{
+            window.parent.location.reload();
+        }}, {refresh_ms});
+        </script>
+        """,
+        height=0,
+    )
+
+
+def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
+    config = deepcopy(base_config)
+    config.setdefault("universe", {})
+    config.setdefault("data", {})
+    config.setdefault("patterns", {})
+    config.setdefault("chart", {})
+
+    with st.sidebar:
+        st.header("扫描参数")
+        min_market_cap_b = st.number_input(
+            "最低市值（亿美元）",
+            min_value=1.0,
+            max_value=50_000.0,
+            value=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)) / 100_000_000,
+            step=10.0,
+        )
+        max_symbols = st.slider(
+            "最多扫描股票数",
+            min_value=50,
+            max_value=900,
+            value=int(deep_get(config, "universe.max_symbols", 350)),
+            step=50,
+        )
+        period = st.selectbox("K线周期", ["1y", "2y", "5y"], index=["1y", "2y", "5y"].index(str(deep_get(config, "data.period", "2y"))))
+        enabled = st.multiselect("形态", PATTERN_OPTIONS, default=PATTERN_OPTIONS)
+
+        st.divider()
+        monitor_default = st.query_params.get("monitor") == "1" or bool(deep_get(config, "monitor.enabled_by_default", False))
+        monitor_enabled = st.toggle(
+            "实时监控",
+            value=monitor_default,
+            key="monitor_enabled",
+            help="按固定周期自动重新扫描并刷新结果。",
+        )
+        refresh_seconds = st.number_input(
+            "刷新间隔（秒）",
+            min_value=30,
+            max_value=3600,
+            value=int(deep_get(config, "monitor.refresh_seconds", 300)),
+            step=30,
+        )
+        write_output = st.checkbox(
+            "每轮写入CSV",
+            value=bool(deep_get(config, "monitor.write_output", True)),
+        )
+        output_path = st.text_input(
+            "监控CSV路径",
+            value=str(deep_get(config, "monitor.output_path", "output/signals_live.csv")),
+        )
+
+        st.divider()
+        lookback_days = st.slider("形态回看交易日", 90, 360, int(deep_get(config, "patterns.lookback_days", 180)), step=10)
+        confirm_days = st.slider("近期确认交易日", 5, 60, int(deep_get(config, "patterns.confirm_days", 25)), step=5)
+        min_score = st.slider("最低评分", 0, 100, 45, step=5)
+
+        with st.expander("高级阈值", expanded=False):
+            config["patterns"]["breakout_buffer_pct"] = st.number_input(
+                "颈线突破缓冲",
+                min_value=0.0,
+                max_value=0.08,
+                value=float(deep_get(config, "patterns.breakout_buffer_pct", 0.01)),
+                step=0.002,
+                format="%.3f",
+            )
+            config["patterns"].setdefault("two_b", {})
+            config["patterns"]["two_b"]["consolidation_days"] = st.slider(
+                "2B盘整天数",
+                4,
+                20,
+                int(deep_get(config, "patterns.two_b.consolidation_days", 8)),
+            )
+            config["patterns"]["two_b"]["max_box_range_pct"] = st.number_input(
+                "2B箱体最大宽度",
+                min_value=0.01,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.two_b.max_box_range_pct", 0.08)),
+                step=0.005,
+                format="%.3f",
+            )
+            config["patterns"]["two_b"]["break_pct"] = st.number_input(
+                "2B突破/跌破幅度",
+                min_value=0.0,
+                max_value=0.10,
+                value=float(deep_get(config, "patterns.two_b.break_pct", 0.01)),
+                step=0.002,
+                format="%.3f",
+            )
+
+    config["universe"]["min_market_cap"] = min_market_cap_b * 100_000_000
+    config["universe"]["max_symbols"] = max_symbols
+    config["data"]["period"] = period
+    config["patterns"]["lookback_days"] = lookback_days
+    config["patterns"]["confirm_days"] = confirm_days
+    config["_enabled_patterns"] = set(enabled)
+    config["_min_score"] = min_score
+    config["_monitor_enabled"] = monitor_enabled
+    config["_refresh_seconds"] = int(refresh_seconds)
+    config["_write_output"] = write_output
+    config["_output_path"] = output_path
+    return config
+
+
+def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockInfo], dict[str, pd.DataFrame], list[PatternSignal]]:
+    universe = cached_universe(
+        min_market_cap=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)),
+        max_symbols=int(deep_get(config, "universe.max_symbols", 350)),
+        exclude_countries=tuple(deep_get(config, "universe.exclude_countries", [])),
+        china_name_keywords=tuple(deep_get(config, "universe.china_name_keywords", [])),
+        timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
+    )
+    histories = cached_histories(
+        symbols=tuple(stock.yahoo_symbol for stock in universe),
+        period=str(deep_get(config, "data.period", "2y")),
+        interval=str(deep_get(config, "data.interval", "1d")),
+        batch_size=int(deep_get(config, "data.batch_size", 60)),
+        pause_seconds=float(deep_get(config, "data.pause_seconds", 0.75)),
+        retries=int(deep_get(config, "data.download_retries", 2)),
+        provider=str(deep_get(config, "data.provider", "nasdaq")),
+        timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
+        workers=int(deep_get(config, "data.nasdaq_workers", 4)),
+        refresh_key=refresh_key,
+    )
+
+    signals: list[PatternSignal] = []
+    progress = st.progress(0, text="扫描形态")
+    enabled_patterns = config.get("_enabled_patterns") or set(PATTERN_OPTIONS)
+    pattern_params = dict(deep_get(config, "patterns", {}))
+
+    for index, stock in enumerate(universe, start=1):
+        frame = histories.get(stock.yahoo_symbol)
+        if frame is not None and not frame.empty:
+            stock_signals = scan_patterns(frame, stock.symbol, pattern_params, enabled_patterns=enabled_patterns)
+            for signal in stock_signals:
+                signal.details.setdefault("data_provider", str(deep_get(config, "data.provider", "nasdaq")))
+            signals.extend(stock_signals)
+        if index % 5 == 0 or index == len(universe):
+            progress.progress(index / max(len(universe), 1), text=f"扫描形态 {index}/{len(universe)}")
+    progress.empty()
+
+    signals.sort(key=lambda item: item.score, reverse=True)
+    return universe, histories, signals
+
+
+def persist_monitor_output(
+    universe: list[StockInfo],
+    signals: list[PatternSignal],
+    output_path: str,
+    min_score: int,
+) -> Path | None:
+    results = signals_to_frame(signals, universe)
+    if not results.empty:
+        results = results[results["score"] >= min_score].copy()
+    return write_signals(results, output_path)
+
+
+def render_data_status(freshness: dict[str, Any], universe_size: int, histories_size: int) -> None:
+    col1, col2, col3, col4, col5 = st.columns(5)
+    col1.metric("数据源", str(freshness.get("provider", "-")).upper())
+    col2.metric("股票池", universe_size)
+    col3.metric("有K线", histories_size)
+    col4.metric("最新K线", freshness.get("latest_bar_date") or "-")
+    col5.metric("滞后天数", "-" if freshness.get("age_days") is None else freshness.get("age_days"))
+
+    if freshness.get("is_stale"):
+        st.warning(f"数据校验：{freshness.get('status')}")
+    else:
+        st.success(f"数据校验：{freshness.get('status')}，检查时间 {freshness.get('checked_at')}")
+
+    lagging_symbols = freshness.get("lagging_symbols") or []
+    if lagging_symbols:
+        preview = ", ".join(lagging_symbols[:20])
+        suffix = "..." if len(lagging_symbols) > 20 else ""
+        st.caption(f"落后于最新K线日期的股票：{preview}{suffix}")
+
+
+def render_results(
+    universe: list[StockInfo],
+    histories: dict[str, pd.DataFrame],
+    signals: list[PatternSignal],
+    min_score: int,
+    last_updated: str | None = None,
+    output_path: str | None = None,
+    freshness: dict[str, Any] | None = None,
+) -> None:
+    if freshness:
+        render_data_status(freshness, len(universe), len(histories))
+
+    results = signals_to_frame(signals, universe)
+    if results.empty:
+        st.warning("没有筛选到符合条件的股票。")
+        return
+
+    results = results[results["score"] >= min_score].copy()
+    if results.empty:
+        st.warning("没有达到当前最低评分的信号。")
+        return
+
+    stock_lookup = {stock.symbol: stock for stock in universe}
+    filtered_signals = [signal for signal in signals if signal.score >= min_score]
+
+    col1, col2 = st.columns(2)
+    col1.metric("信号数", len(results))
+    col2.metric("扫描时间", last_updated or "-")
+    if output_path:
+        st.caption(f"最新CSV：{output_path}")
+
+    display_columns = [
+        "symbol",
+        "company",
+        "pattern",
+        "direction",
+        "status",
+        "score",
+        "latest_bar_date",
+        "data_provider",
+        "market_cap_b",
+        "sector",
+        "industry",
+        "detected_at",
+    ]
+    st.dataframe(
+        results[[column for column in display_columns if column in results.columns]],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    labels = [
+        f"{signal.symbol} | {signal.pattern} | {signal.status} | {signal.score:.1f}"
+        for signal in filtered_signals
+    ]
+    selected_label = st.selectbox("K线图", labels)
+    selected_index = labels.index(selected_label)
+    selected_signal = filtered_signals[selected_index]
+    selected_stock = stock_lookup[selected_signal.symbol]
+    frame = histories.get(selected_stock.yahoo_symbol)
+
+    if frame is None or frame.empty:
+        st.error("该股票没有可用K线数据。")
+        return
+
+    same_symbol_signals = [signal for signal in filtered_signals if signal.symbol == selected_signal.symbol]
+    fig = make_kline_chart(
+        frame=frame,
+        symbol=selected_signal.symbol,
+        signals=same_symbol_signals,
+        company_name=selected_stock.name,
+        days=int(deep_get(load_config(), "chart.days", 220)),
+        height=int(deep_get(load_config(), "chart.height", 720)),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.download_button(
+        "下载CSV",
+        data=results.to_csv(index=False, encoding="utf-8-sig"),
+        file_name="nasdaq_pattern_signals.csv",
+        mime="text/csv",
+    )
+
+
+def main() -> None:
+    st.set_page_config(page_title="NASDAQ K线形态扫描", layout="wide")
+    st.title("NASDAQ K线形态扫描")
+    st.caption("日线预筛工具，默认过滤中概股和市值低于 1000 亿美元的股票；免费行情源可能延迟。")
+
+    base_config = load_config()
+    config = build_runtime_config(base_config)
+    monitor_enabled = bool(config.get("_monitor_enabled"))
+    refresh_seconds = int(config.get("_refresh_seconds", 300))
+    if monitor_enabled:
+        st.query_params["monitor"] = "1"
+    elif st.query_params.get("monitor") == "1":
+        del st.query_params["monitor"]
+
+    refresh_key = int(time.time() // max(30, refresh_seconds)) if monitor_enabled else int(time.time())
+
+    start_requested = st.sidebar.button("开始扫描", type="primary", use_container_width=True)
+    if monitor_enabled:
+        st.sidebar.success("实时监控运行中")
+        schedule_page_refresh(refresh_seconds)
+
+    if start_requested or monitor_enabled:
+        with st.spinner("获取股票池和K线数据"):
+            universe, histories, signals = run_scan(config, refresh_key=refresh_key)
+        last_updated = datetime.now().strftime("%H:%M:%S")
+        freshness = summarize_data_freshness(
+            histories,
+            provider=str(deep_get(config, "data.provider", "nasdaq")),
+            max_stale_calendar_days=int(deep_get(config, "data.max_stale_calendar_days", 4)),
+        )
+        saved_path: Path | None = None
+        if bool(config.get("_write_output")):
+            saved_path = persist_monitor_output(
+                universe,
+                signals,
+                str(config.get("_output_path", "output/signals_live.csv")),
+                int(config["_min_score"]),
+            )
+
+        history = st.session_state.setdefault("monitor_history", [])
+        history.append(
+            {
+                "time": last_updated,
+                "signals": len([signal for signal in signals if signal.score >= int(config["_min_score"])]),
+                "data_symbols": len(histories),
+            }
+        )
+        keep_runs = int(deep_get(config, "monitor.keep_history_runs", 20))
+        del history[:-keep_runs]
+
+        st.session_state["scan_result"] = {
+            "universe": universe,
+            "histories": histories,
+            "signals": signals,
+            "min_score": int(config["_min_score"]),
+            "last_updated": last_updated,
+            "output_path": str(saved_path) if saved_path else None,
+            "freshness": freshness,
+        }
+
+    result = st.session_state.get("scan_result")
+    if result:
+        render_results(
+            universe=result["universe"],
+            histories=result["histories"],
+            signals=result["signals"],
+            min_score=result["min_score"],
+            last_updated=result.get("last_updated"),
+            output_path=result.get("output_path"),
+            freshness=result.get("freshness"),
+        )
+        history = st.session_state.get("monitor_history", [])
+        if history:
+            st.line_chart(pd.DataFrame(history).set_index("time")[["signals", "data_symbols"]])
+    else:
+        st.info("设置参数后开始扫描。")
+
+
+if __name__ == "__main__":
+    main()
