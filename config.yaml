@@ -1,37 +1,16 @@
 universe:
-  exchange: NASDAQ
-  min_market_cap: 100000000000
-  max_symbols: 350
-  exclude_countries:
-    - China
-    - Hong Kong
-    - Macau
-  china_name_keywords:
-    - China
-    - Chinese
-    - Beijing
-    - Shanghai
-    - Shenzhen
-    - Guangzhou
-    - Hangzhou
-    - Baidu
-    - Alibaba
-    - JD.com
-    - Bilibili
-    - NetEase
-    - PDD
-    - Trip.com
-    - Futu
-    - Tencent
-    - Weibo
-    - NIO
-    - XPeng
-    - Li Auto
-    - ZTO
-    - Yum China
-    - iQIYI
-    - TAL Education
-    - New Oriental
+  sources:
+    - nasdaq
+    - dow
+    - sp500
+  screener_exchanges:
+    - NASDAQ
+    - NYSE
+    - AMEX
+  min_market_cap: 20000000000
+  max_symbols:
+  exclude_countries: []
+  china_name_keywords: []
 
 data:
   provider: nasdaq
@@ -78,6 +57,12 @@ patterns:
     break_pct: 0.01
     reentry_buffer_pct: 0.002
     require_break_close_outside: false
+    min_body_pct: 0.45
+
+  shadow_streak:
+    days: 4
+    min_shadow_pct: 0.50
+    allowed_misses: 1
 
 chart:
   days: 300

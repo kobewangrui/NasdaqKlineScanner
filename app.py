@@ -37,10 +37,12 @@ def clamp_confirm_days(value: Any) -> int:
 @st.cache_data(ttl=60 * 60, show_spinner=False)
 def cached_universe(
     min_market_cap: float,
-    max_symbols: int,
+    max_symbols: int | None,
     exclude_countries: tuple[str, ...],
     china_name_keywords: tuple[str, ...],
     timeout: int,
+    sources: tuple[str, ...],
+    screener_exchanges: tuple[str, ...],
 ) -> list[StockInfo]:
     return build_universe(
         min_market_cap=min_market_cap,
@@ -48,6 +50,8 @@ def cached_universe(
         exclude_countries=list(exclude_countries),
         china_name_keywords=list(china_name_keywords),
         timeout=timeout,
+        sources=list(sources),
+        screener_exchanges=list(screener_exchanges),
     )
 
 
@@ -102,17 +106,26 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
         st.header("扫描参数")
         min_market_cap_b = st.number_input(
             "最低市值（亿美元）",
-            min_value=1.0,
+            min_value=0.0,
             max_value=50_000.0,
-            value=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)) / 100_000_000,
+            value=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)) / 100_000_000,
             step=10.0,
         )
         max_symbols = st.slider(
-            "最多扫描股票数",
-            min_value=50,
-            max_value=900,
-            value=int(deep_get(config, "universe.max_symbols", 350)),
-            step=50,
+            "最多扫描股票数（0=不限制）",
+            min_value=0,
+            max_value=6000,
+            value=int(deep_get(config, "universe.max_symbols", 0) or 0),
+            step=100,
+            help="设为 0 时不限制数量，会扫描所有满足最低市值等条件的股票。",
+        )
+        interval_value = str(deep_get(config, "data.interval", "1d")).casefold()
+        timeframe_options = {"日线": "1d", "4小时": "4h"}
+        default_timeframe = "4小时" if interval_value in {"4h", "4hr", "4hour", "4hours"} else "日线"
+        timeframe = st.selectbox(
+            "筛选K线",
+            list(timeframe_options),
+            index=list(timeframe_options).index(default_timeframe),
         )
         period = st.selectbox("K线周期", ["1y", "2y", "5y"], index=["1y", "2y", "5y"].index(str(deep_get(config, "data.period", "2y"))))
         default_enabled = normalize_enabled_patterns(
@@ -191,10 +204,41 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 step=0.002,
                 format="%.3f",
             )
+            config["patterns"]["two_b"]["min_body_pct"] = st.number_input(
+                "2B大阴/大阳实体比例",
+                min_value=0.10,
+                max_value=0.90,
+                value=float(deep_get(config, "patterns.two_b.min_body_pct", 0.45)),
+                step=0.05,
+                format="%.2f",
+            )
+            config["patterns"].setdefault("shadow_streak", {})
+            shadow_days = st.slider(
+                "连续影线天数",
+                3,
+                10,
+                int(deep_get(config, "patterns.shadow_streak.days", 4)),
+            )
+            config["patterns"]["shadow_streak"]["days"] = shadow_days
+            config["patterns"]["shadow_streak"]["allowed_misses"] = st.slider(
+                "影线允许不满足根数",
+                0,
+                max(0, shadow_days - 1),
+                min(int(deep_get(config, "patterns.shadow_streak.allowed_misses", 1)), max(0, shadow_days - 1)),
+            )
+            config["patterns"]["shadow_streak"]["min_shadow_pct"] = st.number_input(
+                "影线占日振幅比例",
+                min_value=0.10,
+                max_value=0.90,
+                value=float(deep_get(config, "patterns.shadow_streak.min_shadow_pct", 0.50)),
+                step=0.05,
+                format="%.2f",
+            )
 
     config["universe"]["min_market_cap"] = min_market_cap_b * 100_000_000
-    config["universe"]["max_symbols"] = max_symbols
+    config["universe"]["max_symbols"] = max_symbols or None
     config["data"]["period"] = period
+    config["data"]["interval"] = timeframe_options[timeframe]
     config["patterns"]["lookback_days"] = lookback_days
     config["patterns"]["confirm_days"] = confirm_days
     config["_enabled_patterns"] = normalize_enabled_patterns(enabled)
@@ -208,11 +252,13 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
 
 def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockInfo], dict[str, pd.DataFrame], list[PatternSignal]]:
     universe = cached_universe(
-        min_market_cap=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)),
-        max_symbols=int(deep_get(config, "universe.max_symbols", 350)),
+        min_market_cap=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)),
+        max_symbols=deep_get(config, "universe.max_symbols", None),
         exclude_countries=tuple(deep_get(config, "universe.exclude_countries", [])),
         china_name_keywords=tuple(deep_get(config, "universe.china_name_keywords", [])),
         timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
+        sources=tuple(deep_get(config, "universe.sources", ["nasdaq"])),
+        screener_exchanges=tuple(deep_get(config, "universe.screener_exchanges", ["NASDAQ", "NYSE", "AMEX"])),
     )
     histories = cached_histories(
         symbols=tuple(stock.yahoo_symbol for stock in universe),
@@ -233,6 +279,7 @@ def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockIn
     if enabled_patterns is None:
         enabled_patterns = set(DEFAULT_ENABLED_PATTERNS)
     pattern_params = dict(deep_get(config, "patterns", {}))
+    pattern_params["kline_interval"] = str(deep_get(config, "data.interval", "1d"))
 
     for index, stock in enumerate(universe, start=1):
         frame = histories.get(stock.yahoo_symbol)
@@ -240,6 +287,7 @@ def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockIn
             stock_signals = scan_patterns(frame, stock.symbol, pattern_params, enabled_patterns=enabled_patterns)
             for signal in stock_signals:
                 signal.details.setdefault("data_provider", str(deep_get(config, "data.provider", "nasdaq")))
+                signal.details.setdefault("kline_interval", str(deep_get(config, "data.interval", "1d")))
             signals.extend(stock_signals)
         if index % 5 == 0 or index == len(universe):
             progress.progress(index / max(len(universe), 1), text=f"扫描形态 {index}/{len(universe)}")
@@ -314,6 +362,7 @@ def render_results(
 
     display_columns = [
         "symbol",
+        "market",
         "company",
         "pattern",
         "direction",
@@ -321,6 +370,7 @@ def render_results(
         "score",
         "latest_bar_date",
         "data_provider",
+        "kline_interval",
         "market_cap_b",
         "sector",
         "industry",
@@ -363,15 +413,15 @@ def render_results(
     st.download_button(
         "下载CSV",
         data=results.to_csv(index=False, encoding="utf-8-sig"),
-        file_name="nasdaq_pattern_signals.csv",
+        file_name="us_stock_pattern_signals.csv",
         mime="text/csv",
     )
 
 
 def main() -> None:
-    st.set_page_config(page_title="NASDAQ K线形态扫描", layout="wide")
-    st.title("NASDAQ K线形态扫描")
-    st.caption("日线预筛工具，默认过滤中概股和市值低于 1000 亿美元的股票；免费行情源可能延迟。")
+    st.set_page_config(page_title="美股K线形态扫描", layout="wide")
+    st.title("美股K线形态扫描")
+    st.caption("覆盖 NASDAQ 全市场、标普500和道琼斯成分股，支持日线/4小时K线筛选；免费行情源可能延迟。")
 
     base_config = load_config()
     config = build_runtime_config(base_config)

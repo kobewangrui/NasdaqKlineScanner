@@ -22,11 +22,13 @@ def scan_universe(
         enabled_patterns = normalize_enabled_patterns(deep_get(config, "patterns.default_enabled", None))
 
     universe = build_universe(
-        min_market_cap=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)),
+        min_market_cap=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)),
         max_symbols=max_symbols if max_symbols is not None else deep_get(config, "universe.max_symbols", None),
         exclude_countries=list(deep_get(config, "universe.exclude_countries", [])),
         china_name_keywords=list(deep_get(config, "universe.china_name_keywords", [])),
         timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
+        sources=deep_get(config, "universe.sources", ["nasdaq"]),
+        screener_exchanges=list(deep_get(config, "universe.screener_exchanges", ["NASDAQ", "NYSE", "AMEX"])),
     )
     symbols = [stock.yahoo_symbol for stock in universe]
     histories = fetch_ohlcv_batch(
@@ -44,16 +46,20 @@ def scan_universe(
     signals: list[PatternSignal] = []
     symbol_lookup = {stock.yahoo_symbol: stock.symbol for stock in universe}
     data_provider = str(deep_get(config, "data.provider", "nasdaq"))
+    kline_interval = str(deep_get(config, "data.interval", "1d"))
+    pattern_params = dict(deep_get(config, "patterns", {}))
+    pattern_params["kline_interval"] = kline_interval
     for yahoo_symbol, frame in histories.items():
         display_symbol = symbol_lookup.get(yahoo_symbol, yahoo_symbol)
         stock_signals = scan_patterns(
             frame=frame,
             symbol=display_symbol,
-            params=dict(deep_get(config, "patterns", {})),
+            params=pattern_params,
             enabled_patterns=enabled_patterns,
         )
         for signal in stock_signals:
             signal.details.setdefault("data_provider", data_provider)
+            signal.details.setdefault("kline_interval", kline_interval)
         signals.extend(stock_signals)
 
     signals.sort(key=lambda item: item.score, reverse=True)
@@ -67,9 +73,11 @@ def signals_to_frame(signals: list[PatternSignal], universe: list[StockInfo]) ->
         record = signal.to_record()
         stock = stocks.get(signal.symbol)
         if stock:
+            market = (stock.exchange or "").strip().upper() or "-"
             record.update(
                 {
                     "company": stock.name,
+                    "market": market,
                     "market_cap_b": round(stock.market_cap_billion, 2),
                     "country": stock.country,
                     "sector": stock.sector,
@@ -91,7 +99,7 @@ def summarize_data_freshness(
     max_stale_calendar_days: int = 4,
 ) -> dict[str, Any]:
     latest_by_symbol = {
-        symbol: pd.to_datetime(frame.index[-1]).date()
+        symbol: pd.to_datetime(frame.index[-1]).to_pydatetime()
         for symbol, frame in histories.items()
         if frame is not None and not frame.empty
     }
@@ -108,8 +116,8 @@ def summarize_data_freshness(
         }
 
     latest_bar_date = max(latest_by_symbol.values())
-    today = pd.Timestamp.today().normalize().date()
-    age_days = (today - latest_bar_date).days
+    now = pd.Timestamp.now().to_pydatetime()
+    age_days = (now - latest_bar_date).days
     lagging_symbols = sorted(symbol for symbol, date in latest_by_symbol.items() if date < latest_bar_date)
     is_stale = age_days > max_stale_calendar_days
     status = "最新K线正常" if not is_stale else "最新K线可能滞后"
@@ -118,7 +126,9 @@ def summarize_data_freshness(
 
     return {
         "provider": provider,
-        "latest_bar_date": latest_bar_date.isoformat(),
+        "latest_bar_date": pd.Timestamp(latest_bar_date).strftime("%Y-%m-%d %H:%M")
+        if latest_bar_date.time() != pd.Timestamp(latest_bar_date.date()).time()
+        else latest_bar_date.date().isoformat(),
         "age_days": age_days,
         "status": status,
         "symbols_with_data": len(latest_by_symbol),
@@ -155,20 +165,27 @@ def run_once(config: dict[str, Any], max_symbols: int | None, output_path: str |
     )
     print(f"[{started_at}] Saved: {saved_path}")
     if not output.empty:
-        print(output[["symbol", "company", "pattern", "status", "score", "market_cap_b"]].head(20).to_string(index=False))
+        print(
+            output[["symbol", "market", "company", "pattern", "status", "score", "market_cap_b"]]
+            .head(20)
+            .to_string(index=False)
+        )
     return output
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Scan NASDAQ daily K-line bottom and 2B patterns.")
+    parser = argparse.ArgumentParser(description="Scan US stock daily or 4h K-line patterns.")
     parser.add_argument("--config", default="config.yaml", help="Path to config yaml.")
     parser.add_argument("--max-symbols", type=int, default=None, help="Limit the universe for faster scans.")
     parser.add_argument("--output", default="output/signals.csv", help="CSV output path.")
     parser.add_argument("--watch", action="store_true", help="Keep scanning on a fixed interval.")
     parser.add_argument("--interval", type=int, default=None, help="Watch interval in seconds.")
+    parser.add_argument("--data-interval", choices=["1d", "4h"], default=None, help="K-line interval used for pattern scanning.")
     args = parser.parse_args()
 
     config = load_config(args.config)
+    if args.data_interval:
+        config.setdefault("data", {})["interval"] = args.data_interval
     interval = args.interval or int(deep_get(config, "monitor.refresh_seconds", 300))
     if args.watch:
         print(f"Watch mode started. Interval: {interval}s. Press Ctrl+C to stop.")
