@@ -54,7 +54,9 @@ monitor:
 patterns:
   lookback_days: 180
   pivot_window: 3
-  confirm_days: 25
+  confirm_days: 3
+  default_enabled:
+    - 2B底部假突破
   breakout_buffer_pct: 0.01
   min_rebound_pct: 0.04
 

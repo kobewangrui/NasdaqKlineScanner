@@ -7,6 +7,21 @@ import numpy as np
 import pandas as pd
 
 
+PATTERN_HEAD_SHOULDERS_BOTTOM = "头肩底"
+PATTERN_HEAD_SHOULDERS_TOP = "头肩顶"
+PATTERN_TWO_B_BOTTOM = "2B底部假突破"
+PATTERN_TWO_B_BOTTOM_LEGACY = "2B底部假跌破"
+PATTERN_TWO_B_TOP = "2B顶部假突破"
+PATTERN_OPTIONS = [
+    PATTERN_HEAD_SHOULDERS_BOTTOM,
+    PATTERN_HEAD_SHOULDERS_TOP,
+    PATTERN_TWO_B_BOTTOM,
+    PATTERN_TWO_B_TOP,
+]
+DEFAULT_ENABLED_PATTERNS = {PATTERN_TWO_B_BOTTOM}
+PATTERN_ALIASES = {PATTERN_TWO_B_BOTTOM_LEGACY: PATTERN_TWO_B_BOTTOM}
+
+
 @dataclass(frozen=True)
 class Pivot:
     index: int
@@ -101,6 +116,28 @@ def _recent(frame: pd.DataFrame, lookback_days: int) -> pd.DataFrame:
     return recent
 
 
+def _confirm_days(params: dict[str, Any]) -> int:
+    try:
+        days = int(params.get("confirm_days", 3))
+    except (TypeError, ValueError):
+        days = 3
+    return max(1, min(3, days))
+
+
+def normalize_enabled_patterns(enabled_patterns: Any) -> set[str]:
+    if enabled_patterns is None:
+        return set(DEFAULT_ENABLED_PATTERNS)
+
+    if isinstance(enabled_patterns, str):
+        enabled_patterns = [enabled_patterns]
+
+    normalized = {
+        PATTERN_ALIASES.get(str(pattern), str(pattern))
+        for pattern in enabled_patterns
+    }
+    return {pattern for pattern in normalized if pattern in PATTERN_OPTIONS}
+
+
 def detect_inverse_head_shoulders(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> PatternSignal | None:
     recent = _recent(frame, int(params.get("lookback_days", 180)))
     if len(recent) < 80:
@@ -114,7 +151,7 @@ def detect_inverse_head_shoulders(frame: pd.DataFrame, symbol: str, params: dict
     min_head_depth = float(settings.get("min_head_depth_pct", 0.06))
     min_pattern_depth = float(settings.get("min_pattern_depth_pct", 0.10))
     breakout_buffer = float(params.get("breakout_buffer_pct", 0.01))
-    confirm_days = int(params.get("confirm_days", 25))
+    confirm_days = _confirm_days(params)
     min_rebound = float(params.get("min_rebound_pct", 0.04))
 
     best: PatternSignal | None = None
@@ -167,7 +204,7 @@ def detect_inverse_head_shoulders(frame: pd.DataFrame, symbol: str, params: dict
 
         signal = PatternSignal(
             symbol=symbol,
-            pattern="头肩底",
+            pattern=PATTERN_HEAD_SHOULDERS_BOTTOM,
             direction="bullish",
             status=status,
             score=clamp(score),
@@ -207,7 +244,7 @@ def detect_head_shoulders_top(frame: pd.DataFrame, symbol: str, params: dict[str
     min_head_height = float(settings.get("min_head_height_pct", 0.06))
     min_pattern_depth = float(settings.get("min_pattern_depth_pct", 0.10))
     breakout_buffer = float(params.get("breakout_buffer_pct", 0.01))
-    confirm_days = int(params.get("confirm_days", 25))
+    confirm_days = _confirm_days(params)
     min_rebound = float(params.get("min_rebound_pct", 0.04))
 
     best: PatternSignal | None = None
@@ -260,7 +297,7 @@ def detect_head_shoulders_top(frame: pd.DataFrame, symbol: str, params: dict[str
 
         signal = PatternSignal(
             symbol=symbol,
-            pattern="头肩顶",
+            pattern=PATTERN_HEAD_SHOULDERS_TOP,
             direction="bearish",
             status=status,
             score=clamp(score),
@@ -295,7 +332,7 @@ def detect_two_b(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> li
     break_pct = float(settings.get("break_pct", 0.01))
     reentry_buffer = float(settings.get("reentry_buffer_pct", 0.002))
     require_close_outside = bool(settings.get("require_break_close_outside", False))
-    confirm_days = int(params.get("confirm_days", 25))
+    confirm_days = _confirm_days(params)
 
     if len(recent) < consolidation_days + 3:
         return []
@@ -333,11 +370,11 @@ def detect_two_b(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> li
             score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
             signal = PatternSignal(
                 symbol=symbol,
-                pattern="2B底部假跌破",
+                pattern=PATTERN_TWO_B_BOTTOM,
                 direction="bullish",
                 status="跌破后拉回区间",
                 score=clamp(score),
-                detected_at=pd.to_datetime(recent.index[-1]),
+                detected_at=reentry_date,
                 details={
                     "box_start": pd.to_datetime(box.index[0]),
                     "box_end": pd.to_datetime(box.index[-1]),
@@ -363,11 +400,11 @@ def detect_two_b(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> li
             score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
             signal = PatternSignal(
                 symbol=symbol,
-                pattern="2B顶部假突破",
+                pattern=PATTERN_TWO_B_TOP,
                 direction="bearish",
                 status="突破后跌回区间",
                 score=clamp(score),
-                detected_at=pd.to_datetime(recent.index[-1]),
+                detected_at=reentry_date,
                 details={
                     "box_start": pd.to_datetime(box.index[0]),
                     "box_end": pd.to_datetime(box.index[-1]),
@@ -392,21 +429,21 @@ def scan_patterns(
     params: dict[str, Any],
     enabled_patterns: set[str] | None = None,
 ) -> list[PatternSignal]:
-    enabled_patterns = enabled_patterns or {"头肩底", "头肩顶", "2B底部假跌破", "2B顶部假突破"}
+    enabled_patterns = normalize_enabled_patterns(enabled_patterns)
     signals: list[PatternSignal] = []
     latest_bar_date = pd.to_datetime(frame.dropna(subset=["Open", "High", "Low", "Close"]).index[-1])
 
-    if "头肩底" in enabled_patterns:
+    if PATTERN_HEAD_SHOULDERS_BOTTOM in enabled_patterns:
         signal = detect_inverse_head_shoulders(frame, symbol, params)
         if signal is not None:
             signals.append(signal)
 
-    if "头肩顶" in enabled_patterns:
+    if PATTERN_HEAD_SHOULDERS_TOP in enabled_patterns:
         signal = detect_head_shoulders_top(frame, symbol, params)
         if signal is not None:
             signals.append(signal)
 
-    two_b_needed = {"2B底部假跌破", "2B顶部假突破"} & enabled_patterns
+    two_b_needed = {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP} & enabled_patterns
     if two_b_needed:
         signals.extend(signal for signal in detect_two_b(frame, symbol, params) if signal.pattern in two_b_needed)
 

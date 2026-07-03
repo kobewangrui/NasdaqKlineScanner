@@ -13,11 +13,25 @@ import streamlit.components.v1 as components
 from scanner.charts import make_kline_chart
 from scanner.config import deep_get, load_config
 from scanner.data_sources import StockInfo, build_universe, fetch_ohlcv_batch
-from scanner.patterns import PatternSignal, scan_patterns
+from scanner.patterns import (
+    DEFAULT_ENABLED_PATTERNS,
+    PATTERN_OPTIONS,
+    PatternSignal,
+    normalize_enabled_patterns,
+    scan_patterns,
+)
 from scanner.scan import signals_to_frame, summarize_data_freshness, write_signals
 
 
-PATTERN_OPTIONS = ["头肩底", "头肩顶", "2B底部假跌破", "2B顶部假突破"]
+DEFAULT_CONFIRM_DAYS = 3
+
+
+def clamp_confirm_days(value: Any) -> int:
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        days = DEFAULT_CONFIRM_DAYS
+    return max(1, min(3, days))
 
 
 @st.cache_data(ttl=60 * 60, show_spinner=False)
@@ -101,7 +115,14 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
             step=50,
         )
         period = st.selectbox("K线周期", ["1y", "2y", "5y"], index=["1y", "2y", "5y"].index(str(deep_get(config, "data.period", "2y"))))
-        enabled = st.multiselect("形态", PATTERN_OPTIONS, default=PATTERN_OPTIONS)
+        default_enabled = normalize_enabled_patterns(
+            deep_get(config, "patterns.default_enabled", DEFAULT_ENABLED_PATTERNS)
+        )
+        enabled = st.multiselect(
+            "形态",
+            PATTERN_OPTIONS,
+            default=[pattern for pattern in PATTERN_OPTIONS if pattern in default_enabled],
+        )
 
         st.divider()
         monitor_default = st.query_params.get("monitor") == "1" or bool(deep_get(config, "monitor.enabled_by_default", False))
@@ -129,7 +150,13 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
 
         st.divider()
         lookback_days = st.slider("形态回看交易日", 90, 360, int(deep_get(config, "patterns.lookback_days", 180)), step=10)
-        confirm_days = st.slider("近期确认交易日", 5, 60, int(deep_get(config, "patterns.confirm_days", 25)), step=5)
+        confirm_days = st.slider(
+            "近期确认交易日",
+            1,
+            3,
+            clamp_confirm_days(deep_get(config, "patterns.confirm_days", DEFAULT_CONFIRM_DAYS)),
+            step=1,
+        )
         min_score = st.slider("最低评分", 0, 100, 45, step=5)
 
         with st.expander("高级阈值", expanded=False):
@@ -170,7 +197,7 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
     config["data"]["period"] = period
     config["patterns"]["lookback_days"] = lookback_days
     config["patterns"]["confirm_days"] = confirm_days
-    config["_enabled_patterns"] = set(enabled)
+    config["_enabled_patterns"] = normalize_enabled_patterns(enabled)
     config["_min_score"] = min_score
     config["_monitor_enabled"] = monitor_enabled
     config["_refresh_seconds"] = int(refresh_seconds)
@@ -202,7 +229,9 @@ def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockIn
 
     signals: list[PatternSignal] = []
     progress = st.progress(0, text="扫描形态")
-    enabled_patterns = config.get("_enabled_patterns") or set(PATTERN_OPTIONS)
+    enabled_patterns = config.get("_enabled_patterns")
+    if enabled_patterns is None:
+        enabled_patterns = set(DEFAULT_ENABLED_PATTERNS)
     pattern_params = dict(deep_get(config, "patterns", {}))
 
     for index, stock in enumerate(universe, start=1):

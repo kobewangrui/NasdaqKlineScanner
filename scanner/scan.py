@@ -10,7 +10,7 @@ import pandas as pd
 
 from .config import deep_get, load_config
 from .data_sources import StockInfo, build_universe, fetch_ohlcv_batch
-from .patterns import PatternSignal, scan_patterns
+from .patterns import PatternSignal, normalize_enabled_patterns, scan_patterns
 
 
 def scan_universe(
@@ -18,6 +18,9 @@ def scan_universe(
     max_symbols: int | None = None,
     enabled_patterns: set[str] | None = None,
 ) -> tuple[list[StockInfo], dict[str, pd.DataFrame], list[PatternSignal]]:
+    if enabled_patterns is None:
+        enabled_patterns = normalize_enabled_patterns(deep_get(config, "patterns.default_enabled", None))
+
     universe = build_universe(
         min_market_cap=float(deep_get(config, "universe.min_market_cap", 100_000_000_000)),
         max_symbols=max_symbols if max_symbols is not None else deep_get(config, "universe.max_symbols", None),

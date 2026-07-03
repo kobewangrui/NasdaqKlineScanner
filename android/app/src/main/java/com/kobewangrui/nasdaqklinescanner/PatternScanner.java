@@ -10,7 +10,9 @@ import java.util.Map;
 final class PatternScanner {
     private static final int LOOKBACK_DAYS = 180;
     private static final int PIVOT_WINDOW = 3;
-    private static final int CONFIRM_DAYS = 25;
+    private static final int CONFIRM_DAYS = 3;
+    private static final String PATTERN_TWO_B_BOTTOM = "2B底部假突破";
+    private static final String PATTERN_TWO_B_TOP = "2B顶部假突破";
     private static final double BREAKOUT_BUFFER = 0.01;
     private static final double MIN_REBOUND = 0.04;
 
@@ -35,15 +37,11 @@ final class PatternScanner {
             return signals;
         }
 
-        Models.PatternSignal bottom = detectInverseHeadShoulders(symbol, recent);
-        if (bottom != null) {
-            signals.add(bottom);
+        for (Models.PatternSignal signal : detectTwoB(symbol, recent)) {
+            if (PATTERN_TWO_B_BOTTOM.equals(signal.pattern)) {
+                signals.add(signal);
+            }
         }
-        Models.PatternSignal top = detectHeadShouldersTop(symbol, recent);
-        if (top != null) {
-            signals.add(top);
-        }
-        signals.addAll(detectTwoB(symbol, recent));
 
         LocalDate latest = recent.get(recent.size() - 1).date;
         for (Models.PatternSignal signal : signals) {
@@ -255,11 +253,11 @@ final class PatternScanner {
                         + recencyBonus;
                 Models.PatternSignal signal = new Models.PatternSignal(
                         symbol,
-                        "2B底部假跌破",
+                        PATTERN_TWO_B_BOTTOM,
                         "bullish",
                         "跌破后拉回区间",
                         clamp(score),
-                        recent.get(recent.size() - 1).date
+                        reentryBar.date
                 );
                 putTwoBDetails(signal.details, box, boxLow, boxHigh, breakBar, reentryBar, latestClose);
                 signal.details.put("break_low", breakBar.low);
@@ -281,11 +279,11 @@ final class PatternScanner {
                         + recencyBonus;
                 Models.PatternSignal signal = new Models.PatternSignal(
                         symbol,
-                        "2B顶部假突破",
+                        PATTERN_TWO_B_TOP,
                         "bearish",
                         "突破后跌回区间",
                         clamp(score),
-                        recent.get(recent.size() - 1).date
+                        reentryBar.date
                 );
                 putTwoBDetails(signal.details, box, boxLow, boxHigh, breakBar, reentryBar, latestClose);
                 signal.details.put("break_high", breakBar.high);

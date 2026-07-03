@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from .patterns import PatternSignal
+from .patterns import PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP, PatternSignal
 
 
 def _date(value: object) -> pd.Timestamp | None:
@@ -83,7 +83,7 @@ def _annotate_signal(fig: go.Figure, signal: PatternSignal, last_date: object) -
             _add_points(fig, xs, ys, labels, color)
             _add_level(fig, xs[0], last_date, float(details["neckline"]), color, f"{signal.pattern}颈线")
 
-    elif signal.pattern in {"2B底部假跌破", "2B顶部假突破"}:
+    elif signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
         box_start = _date(details.get("box_start"))
         box_end = _date(details.get("reentry_date") or details.get("box_end"))
         break_date = _date(details.get("break_date"))

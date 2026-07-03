@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scanner.patterns import scan_patterns
+from scanner.patterns import PATTERN_HEAD_SHOULDERS_TOP, PATTERN_TWO_B_BOTTOM, scan_patterns
 
 
 def make_frame(close: list[float]) -> pd.DataFrame:
@@ -38,11 +38,11 @@ def test_two_b() -> None:
         "TEST",
         {
             "lookback_days": 60,
-            "confirm_days": 10,
+            "confirm_days": 3,
             "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.08, "break_pct": 0.01},
         },
     )
-    assert any(signal.pattern == "2B底部假跌破" for signal in signals), [signal.pattern for signal in signals]
+    assert any(signal.pattern == PATTERN_TWO_B_BOTTOM for signal in signals), [signal.pattern for signal in signals]
 
 
 def test_head_shoulders_top() -> None:
@@ -58,8 +58,9 @@ def test_head_shoulders_top() -> None:
             "confirm_days": 20,
             "head_shoulders_top": {"min_head_height_pct": 0.05},
         },
+        enabled_patterns={PATTERN_HEAD_SHOULDERS_TOP},
     )
-    assert any(signal.pattern == "头肩顶" for signal in signals), [signal.pattern for signal in signals]
+    assert any(signal.pattern == PATTERN_HEAD_SHOULDERS_TOP for signal in signals), [signal.pattern for signal in signals]
 
 
 if __name__ == "__main__":
