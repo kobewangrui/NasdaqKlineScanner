@@ -7,7 +7,7 @@
 - 2B 底部假突破：小盘整后一根 K 线快速跌破，下一根 K 线拉回盘整区间
 - 2B 顶部假突破：小盘整后一根 K 线快速突破，下一根 K 线跌回盘整区间
 
-默认只扫描 2B 底部假突破，并且只保留最近 1 到 3 个交易日内完成拉回确认的信号。K 线图只绘制蜡烛图和 MA200，不绘制 MA20、MA50。W 顶、W 底已经移除。
+默认只扫描 2B 底部假突破，并且只保留最近 1 到 3 个交易日内完成拉回确认的信号。桌面端 K 线图使用 TradingView Lightweight Charts 绘制蜡烛图、成交量和 MA200，不绘制 MA20、MA50。W 顶、W 底已经移除。
 
 ## 重要说明
 
@@ -199,7 +199,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1
 - Android APK 能安装并从手机桌面打开。
 - 股票池为 NASDAQ、市值不低于 1000 亿美元，并排除中概相关股票。
 - 默认形态为 2B 底部假突破，信号确认窗口为最近 1 到 3 个交易日。
-- K 线图只显示 MA200。
+- 桌面端 K 线图使用 TradingView Lightweight Charts，均线只显示 MA200。
 - 页面或手机端显示最新 K 线日期。
 - 开启实时监测后能按间隔自动重新扫描。
 
@@ -211,7 +211,7 @@ launcher.py                    Windows 桌面启动器
 config.yaml                    默认配置
 requirements.txt               Python 依赖
 scanner\
-  charts.py                    Plotly K线图和形态标注
+  charts.py                    TradingView K线图和形态标注
   config.py                    配置读取
   data_sources.py              NASDAQ 股票池和日线数据源
   patterns.py                  形态识别规则

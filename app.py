@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from scanner.charts import make_kline_chart
+from scanner.charts import make_tradingview_chart_html
 from scanner.config import deep_get, load_config
 from scanner.data_sources import StockInfo, build_universe, fetch_ohlcv_batch
 from scanner.patterns import (
@@ -347,15 +347,18 @@ def render_results(
         return
 
     same_symbol_signals = [signal for signal in filtered_signals if signal.symbol == selected_signal.symbol]
-    fig = make_kline_chart(
+    chart_config = load_config()
+    chart_days = int(deep_get(chart_config, "chart.days", 220))
+    chart_height = int(deep_get(chart_config, "chart.height", 720))
+    chart_html = make_tradingview_chart_html(
         frame=frame,
         symbol=selected_signal.symbol,
         signals=same_symbol_signals,
         company_name=selected_stock.name,
-        days=int(deep_get(load_config(), "chart.days", 220)),
-        height=int(deep_get(load_config(), "chart.height", 720)),
+        days=chart_days,
+        height=chart_height,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    components.html(chart_html, height=chart_height + 2, scrolling=False)
 
     st.download_button(
         "下载CSV",

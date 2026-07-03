@@ -1,191 +1,443 @@
 from __future__ import annotations
 
-from typing import Iterable
+import json
+from html import escape
+from typing import Any, Iterable
 
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
-from .patterns import PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP, PatternSignal
+from .patterns import (
+    PATTERN_HEAD_SHOULDERS_BOTTOM,
+    PATTERN_HEAD_SHOULDERS_TOP,
+    PATTERN_TWO_B_BOTTOM,
+    PATTERN_TWO_B_TOP,
+    PatternSignal,
+)
 
 
-def _date(value: object) -> pd.Timestamp | None:
+TRADINGVIEW_LIGHTWEIGHT_CHARTS_URL = (
+    "https://unpkg.com/lightweight-charts@5/dist/lightweight-charts.standalone.production.js"
+)
+UP_COLOR = "#d64b4b"
+DOWN_COLOR = "#1f8f5a"
+BLUE = "#2563eb"
+PURPLE = "#7c3aed"
+GRID = "#e7ebf1"
+TEXT = "#2f3a4a"
+
+
+def _date_key(value: object) -> str | None:
     if value is None:
         return None
     try:
-        return pd.to_datetime(value)
+        return pd.to_datetime(value).date().isoformat()
     except Exception:
         return None
 
 
-def _add_level(fig: go.Figure, x0: object, x1: object, y: float, color: str, label: str) -> None:
-    fig.add_shape(
-        type="line",
-        x0=x0,
-        x1=x1,
-        y0=y,
-        y1=y,
-        line={"color": color, "width": 1.4, "dash": "dash"},
-        row=1,
-        col=1,
-    )
-    fig.add_annotation(
-        x=x1,
-        y=y,
-        text=label,
-        showarrow=False,
-        xanchor="left",
-        font={"size": 11, "color": color},
-        row=1,
-        col=1,
-    )
+def _number(value: object) -> float | None:
+    if value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(parsed):
+        return None
+    return parsed
 
 
-def _add_points(fig: go.Figure, xs: list[object], ys: list[float], text: list[str], color: str) -> None:
-    fig.add_trace(
-        go.Scatter(
-            x=xs,
-            y=ys,
-            mode="lines+markers+text",
-            text=text,
-            textposition="top center",
-            marker={"size": 9, "color": color},
-            line={"color": color, "width": 1.3},
-            name="形态关键点",
-        ),
-        row=1,
-        col=1,
-    )
+def _json_payload(value: dict[str, Any]) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
 
-def _annotate_signal(fig: go.Figure, signal: PatternSignal, last_date: object) -> None:
-    details = signal.details
-    if signal.pattern in {"头肩底", "头肩顶"}:
-        keys = [
-            ("left_shoulder_date", "left_shoulder_price", "左肩"),
-            ("neck1_date", "neck1_price", "颈1"),
-            ("head_date", "head_price", "头"),
-            ("neck2_date", "neck2_price", "颈2"),
-            ("right_shoulder_date", "right_shoulder_price", "右肩"),
-        ]
-        xs: list[object] = []
-        ys: list[float] = []
-        labels: list[str] = []
-        for date_key, price_key, label in keys:
-            date = _date(details.get(date_key))
-            price = details.get(price_key)
-            if date is not None and price is not None:
-                xs.append(date)
-                ys.append(float(price))
-                labels.append(label)
-        if len(xs) == len(keys):
-            color = "#7c3aed" if signal.pattern == "头肩底" else "#dc2626"
-            _add_points(fig, xs, ys, labels, color)
-            _add_level(fig, xs[0], last_date, float(details["neckline"]), color, f"{signal.pattern}颈线")
+def _visible_frame(frame: pd.DataFrame, days: int) -> pd.DataFrame:
+    clean = frame.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    if clean.empty:
+        return clean
 
-    elif signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
-        box_start = _date(details.get("box_start"))
-        box_end = _date(details.get("reentry_date") or details.get("box_end"))
-        break_date = _date(details.get("break_date"))
-        reentry_date = _date(details.get("reentry_date"))
-        box_low = details.get("box_low")
-        box_high = details.get("box_high")
-        if None in {box_start, box_end, break_date, reentry_date} or box_low is None or box_high is None:
-            return
+    clean.index = pd.to_datetime(clean.index)
+    clean = clean.sort_index()
+    clean["MA200"] = clean["Close"].rolling(200).mean()
+    return clean.tail(days)
 
-        color = "#2563eb" if signal.direction == "bullish" else "#dc2626"
-        fig.add_shape(
-            type="rect",
-            x0=box_start,
-            x1=box_end,
-            y0=float(box_low),
-            y1=float(box_high),
-            fillcolor=color,
-            opacity=0.10,
-            line={"color": color, "width": 1.1, "dash": "dot"},
-            row=1,
-            col=1,
+
+def _market_data(chart_frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    candles: list[dict[str, Any]] = []
+    volume: list[dict[str, Any]] = []
+    ma200: list[dict[str, Any]] = []
+
+    for date, row in chart_frame.iterrows():
+        time_key = pd.to_datetime(date).date().isoformat()
+        open_price = float(row["Open"])
+        high_price = float(row["High"])
+        low_price = float(row["Low"])
+        close_price = float(row["Close"])
+        up = close_price >= open_price
+        volume_value = _number(row.get("Volume")) or 0.0
+
+        candles.append(
+            {
+                "time": time_key,
+                "open": open_price,
+                "high": high_price,
+                "low": low_price,
+                "close": close_price,
+            }
         )
-        marker_price = details.get("break_low") if signal.direction == "bullish" else details.get("break_high")
-        if marker_price is not None:
-            _add_points(
-                fig,
-                [break_date, reentry_date],
-                [float(marker_price), float(details["reentry_close"])],
-                ["突破", "拉回"],
-                color,
-            )
-        _add_level(fig, box_start, box_end, float(box_high), color, "2B箱顶")
-        _add_level(fig, box_start, box_end, float(box_low), color, "2B箱底")
+        volume.append(
+            {
+                "time": time_key,
+                "value": volume_value,
+                "color": UP_COLOR if up else DOWN_COLOR,
+            }
+        )
+
+        ma_value = _number(row.get("MA200"))
+        if ma_value is not None:
+            ma200.append({"time": time_key, "value": ma_value})
+
+    return candles, volume, ma200
 
 
-def make_kline_chart(
+def _add_marker(
+    markers: list[dict[str, Any]],
+    visible_times: set[str],
+    time_key: str | None,
+    position: str,
+    color: str,
+    shape: str,
+    text: str,
+) -> None:
+    if time_key is None or time_key not in visible_times:
+        return
+    markers.append(
+        {
+            "time": time_key,
+            "position": position,
+            "color": color,
+            "shape": shape,
+            "text": text,
+        }
+    )
+
+
+def _signal_markers(signals: Iterable[PatternSignal], visible_times: set[str]) -> list[dict[str, Any]]:
+    markers: list[dict[str, Any]] = []
+
+    for signal in signals:
+        details = signal.details
+        if signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
+            bullish = signal.direction == "bullish"
+            color = UP_COLOR if bullish else DOWN_COLOR
+            position = "belowBar" if bullish else "aboveBar"
+            shape = "arrowUp" if bullish else "arrowDown"
+            break_text = "跌破" if bullish else "突破"
+
+            _add_marker(markers, visible_times, _date_key(details.get("break_date")), position, color, shape, break_text)
+            _add_marker(markers, visible_times, _date_key(details.get("reentry_date")), position, color, "circle", "拉回")
+            continue
+
+        if signal.pattern in {PATTERN_HEAD_SHOULDERS_BOTTOM, PATTERN_HEAD_SHOULDERS_TOP}:
+            bullish = signal.direction == "bullish"
+            color = PURPLE if bullish else DOWN_COLOR
+            position = "belowBar" if bullish else "aboveBar"
+            _add_marker(markers, visible_times, _date_key(details.get("left_shoulder_date")), position, color, "circle", "左肩")
+            _add_marker(markers, visible_times, _date_key(details.get("head_date")), position, color, "circle", "头部")
+            _add_marker(markers, visible_times, _date_key(details.get("right_shoulder_date")), position, color, "circle", "右肩")
+
+    return sorted(markers, key=lambda item: item["time"])
+
+
+def _line_segment(
+    lines: list[dict[str, Any]],
+    visible_times: set[str],
+    start: str | None,
+    end: str | None,
+    value: float | None,
+    color: str,
+    title: str,
+) -> None:
+    if start is None or end is None or value is None:
+        return
+    if start not in visible_times or end not in visible_times:
+        return
+    lines.append(
+        {
+            "title": title,
+            "color": color,
+            "data": [{"time": start, "value": value}, {"time": end, "value": value}],
+        }
+    )
+
+
+def _signal_lines(signals: Iterable[PatternSignal], visible_times: set[str], latest_time: str) -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = []
+
+    for signal in signals:
+        details = signal.details
+        if signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
+            color = UP_COLOR if signal.direction == "bullish" else DOWN_COLOR
+            start = _date_key(details.get("box_start"))
+            end = _date_key(details.get("reentry_date") or details.get("box_end"))
+            _line_segment(lines, visible_times, start, end, _number(details.get("box_high")), color, "2B箱顶")
+            _line_segment(lines, visible_times, start, end, _number(details.get("box_low")), color, "2B箱底")
+            continue
+
+        if signal.pattern in {PATTERN_HEAD_SHOULDERS_BOTTOM, PATTERN_HEAD_SHOULDERS_TOP}:
+            color = PURPLE if signal.direction == "bullish" else DOWN_COLOR
+            start = _date_key(details.get("left_shoulder_date"))
+            _line_segment(lines, visible_times, start, latest_time, _number(details.get("neckline")), color, "颈线")
+
+    return lines
+
+
+def _subtitle(signals: Iterable[PatternSignal]) -> str:
+    first = next(iter(signals), None)
+    if first is None:
+        return "日线K线"
+    return f"{first.pattern} | {first.status} | 评分 {first.score:.1f}"
+
+
+def make_tradingview_chart_html(
     frame: pd.DataFrame,
     symbol: str,
     signals: Iterable[PatternSignal] | None = None,
     company_name: str = "",
     days: int = 220,
     height: int = 720,
-) -> go.Figure:
-    chart_frame = frame.dropna(subset=["Open", "High", "Low", "Close"]).tail(days).copy()
-    chart_frame["MA200"] = chart_frame["Close"].rolling(200).mean()
-    up = chart_frame["Close"] >= chart_frame["Open"]
-    volume_colors = ["#16a34a" if flag else "#dc2626" for flag in up]
+) -> str:
+    chart_frame = _visible_frame(frame, days)
+    if chart_frame.empty:
+        return "<div style='height:360px;display:flex;align-items:center;justify-content:center;color:#667085;'>没有可用K线数据。</div>"
 
-    fig = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.03,
-        row_heights=[0.76, 0.24],
-    )
-    fig.add_trace(
-        go.Candlestick(
-            x=chart_frame.index,
-            open=chart_frame["Open"],
-            high=chart_frame["High"],
-            low=chart_frame["Low"],
-            close=chart_frame["Close"],
-            increasing={"line": {"color": "#16a34a"}, "fillcolor": "#16a34a"},
-            decreasing={"line": {"color": "#dc2626"}, "fillcolor": "#dc2626"},
-            name="K线",
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=chart_frame.index,
-            y=chart_frame["MA200"],
-            name="MA200",
-            line={"color": "#2563eb", "width": 1.4},
-        ),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Bar(x=chart_frame.index, y=chart_frame["Volume"], marker={"color": volume_colors}, name="成交量"),
-        row=2,
-        col=1,
-    )
+    signal_list = list(signals or [])
+    candles, volume, ma200 = _market_data(chart_frame)
+    visible_times = {item["time"] for item in candles}
+    latest_time = candles[-1]["time"]
+    payload = {
+        "candles": candles,
+        "volume": volume,
+        "ma200": ma200,
+        "markers": _signal_markers(signal_list, visible_times),
+        "lines": _signal_lines(signal_list, visible_times, latest_time),
+        "meta": {
+            "height": max(360, int(height)),
+        },
+    }
+    title = f"{symbol} 日线K线" if not company_name else f"{symbol} - {company_name}"
+    subtitle = _subtitle(signal_list)
+    data_json = _json_payload(payload)
+    chart_height = max(360, int(height))
 
-    last_date = chart_frame.index[-1] if not chart_frame.empty else None
-    for signal in signals or []:
-        _annotate_signal(fig, signal, last_date)
+    return f"""<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    html, body {{
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }}
+    .chart-wrap {{
+      position: relative;
+      width: 100%;
+      height: {chart_height}px;
+      min-height: 360px;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      background: #ffffff;
+      overflow: hidden;
+    }}
+    #chart {{
+      position: absolute;
+      inset: 0;
+    }}
+    .chart-title {{
+      position: absolute;
+      z-index: 2;
+      top: 10px;
+      left: 12px;
+      max-width: calc(100% - 24px);
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.88);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+      color: {TEXT};
+      pointer-events: none;
+    }}
+    .chart-title strong {{
+      display: block;
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 650;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    .chart-title span {{
+      display: block;
+      margin-top: 1px;
+      font-size: 12px;
+      line-height: 16px;
+      color: #667085;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }}
+    #fallback {{
+      display: none;
+      position: absolute;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      color: #667085;
+      font-size: 14px;
+      background: #ffffff;
+      z-index: 3;
+    }}
+    .tv-attribution {{
+      position: absolute;
+      right: 8px;
+      bottom: 4px;
+      z-index: 2;
+      color: #667085;
+      font-size: 10px;
+      line-height: 14px;
+      text-decoration: none;
+      background: rgba(255, 255, 255, 0.75);
+      border-radius: 4px;
+      padding: 1px 4px;
+    }}
+  </style>
+</head>
+<body>
+  <div class="chart-wrap">
+    <div class="chart-title">
+      <strong>{escape(title)}</strong>
+      <span>{escape(subtitle)}</span>
+    </div>
+    <div id="chart"></div>
+    <a class="tv-attribution" href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a>
+    <div id="fallback">TradingView 图表加载失败。</div>
+  </div>
+  <script src="{TRADINGVIEW_LIGHTWEIGHT_CHARTS_URL}"></script>
+  <script>
+    const payload = {data_json};
+    const container = document.getElementById("chart");
+    const fallback = document.getElementById("fallback");
 
-    title = f"{symbol} 日线K线"
-    if company_name:
-        title = f"{symbol} - {company_name}"
+    function showFallback(message) {{
+      fallback.textContent = message;
+      fallback.style.display = "flex";
+    }}
 
-    fig.update_layout(
-        title=title,
-        template="plotly_white",
-        height=height,
-        margin={"l": 40, "r": 30, "t": 60, "b": 30},
-        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
-        hovermode="x unified",
-        xaxis_rangeslider_visible=False,
-    )
-    fig.update_yaxes(title_text="价格", row=1, col=1)
-    fig.update_yaxes(title_text="成交量", row=2, col=1)
-    return fig
+    function addSeries(chart, kind, options) {{
+      if (chart.addSeries && window.LightweightCharts[kind]) {{
+        return chart.addSeries(window.LightweightCharts[kind], options);
+      }}
+      const legacy = {{
+        CandlestickSeries: "addCandlestickSeries",
+        HistogramSeries: "addHistogramSeries",
+        LineSeries: "addLineSeries",
+      }}[kind];
+      return chart[legacy](options);
+    }}
+
+    if (!window.LightweightCharts) {{
+      showFallback("TradingView 图表库加载失败。");
+    }} else {{
+      const chart = window.LightweightCharts.createChart(container, {{
+        width: container.clientWidth,
+        height: container.clientHeight || payload.meta.height,
+        autoSize: true,
+        layout: {{
+          background: {{ type: "solid", color: "#ffffff" }},
+          textColor: "{TEXT}",
+          fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
+        }},
+        grid: {{
+          vertLines: {{ color: "{GRID}" }},
+          horzLines: {{ color: "{GRID}" }},
+        }},
+        rightPriceScale: {{
+          borderVisible: false,
+          scaleMargins: {{ top: 0.08, bottom: 0.28 }},
+        }},
+        timeScale: {{
+          borderVisible: false,
+          rightOffset: 6,
+          barSpacing: 7,
+          timeVisible: false,
+          secondsVisible: false,
+        }},
+        crosshair: {{
+          mode: 0,
+        }},
+        localization: {{
+          locale: "zh-CN",
+        }},
+      }});
+
+      const candleSeries = addSeries(chart, "CandlestickSeries", {{
+        upColor: "{UP_COLOR}",
+        downColor: "{DOWN_COLOR}",
+        borderUpColor: "{UP_COLOR}",
+        borderDownColor: "{DOWN_COLOR}",
+        wickUpColor: "{UP_COLOR}",
+        wickDownColor: "{DOWN_COLOR}",
+      }});
+      candleSeries.setData(payload.candles);
+
+      if (payload.ma200.length) {{
+        const maSeries = addSeries(chart, "LineSeries", {{
+          color: "{BLUE}",
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          title: "MA200",
+        }});
+        maSeries.setData(payload.ma200);
+      }}
+
+      const dashed = window.LightweightCharts.LineStyle
+        ? window.LightweightCharts.LineStyle.Dashed
+        : 2;
+      payload.lines.forEach((line) => {{
+        const lineSeries = addSeries(chart, "LineSeries", {{
+          color: line.color,
+          lineWidth: 1,
+          lineStyle: dashed,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          title: line.title,
+        }});
+        lineSeries.setData(line.data);
+      }});
+
+      const volumeSeries = addSeries(chart, "HistogramSeries", {{
+        priceFormat: {{ type: "volume" }},
+        priceScaleId: "",
+        priceLineVisible: false,
+        lastValueVisible: false,
+      }});
+      volumeSeries.setData(payload.volume);
+      chart.priceScale("").applyOptions({{
+        scaleMargins: {{ top: 0.78, bottom: 0 }},
+      }});
+
+      if (window.LightweightCharts.createSeriesMarkers) {{
+        window.LightweightCharts.createSeriesMarkers(candleSeries, payload.markers);
+      }} else if (candleSeries.setMarkers) {{
+        candleSeries.setMarkers(payload.markers);
+      }}
+
+      chart.timeScale().fitContent();
+    }}
+  </script>
+</body>
+</html>"""

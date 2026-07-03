@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scanner.charts import make_tradingview_chart_html
 from scanner.patterns import PATTERN_HEAD_SHOULDERS_TOP, PATTERN_TWO_B_BOTTOM, scan_patterns
 
 
@@ -63,7 +64,27 @@ def test_head_shoulders_top() -> None:
     assert any(signal.pattern == PATTERN_HEAD_SHOULDERS_TOP for signal in signals), [signal.pattern for signal in signals]
 
 
+def test_tradingview_chart_html() -> None:
+    close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 98.2, 100.7, 102.0, 103.0]
+    frame = make_frame(close)
+    frame.loc[frame.index[-4], "Low"] = 96.5
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.08, "break_pct": 0.01},
+        },
+    )
+    html = make_tradingview_chart_html(frame, "TEST", signals, "Test Company", days=60, height=420)
+    assert "lightweight-charts" in html
+    assert "CandlestickSeries" in html
+    assert PATTERN_TWO_B_BOTTOM in html
+
+
 if __name__ == "__main__":
     test_two_b()
     test_head_shoulders_top()
+    test_tradingview_chart_html()
     print("smoke tests passed")

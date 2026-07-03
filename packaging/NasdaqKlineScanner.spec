@@ -21,7 +21,6 @@ if os.path.isdir(streamlit_config):
 for package_name in [
     "streamlit",
     "altair",
-    "plotly",
     "pyarrow",
     "pandas",
     "numpy",
@@ -46,7 +45,6 @@ hiddenimports = []
 for package_name in [
     "scanner",
     "streamlit",
-    "plotly",
     "altair",
     "pyarrow",
     "yfinance",
@@ -63,8 +61,6 @@ hiddenimports += [
     "streamlit.web.cli",
     "streamlit.runtime.scriptrunner.magic_funcs",
     "streamlit.components.v1",
-    "plotly.graph_objects",
-    "plotly.subplots",
     "webview.platforms.edgechromium",
     "webview.platforms.winforms",
     "clr",
