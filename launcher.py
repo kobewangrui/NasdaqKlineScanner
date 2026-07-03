@@ -11,6 +11,8 @@ import sys
 import time
 import urllib.request
 
+import yaml
+
 
 APP_ID = "NasdaqKlineScanner"
 APP_TITLE = "Nasdaq Kline Scanner"
@@ -38,6 +40,39 @@ def show_message(message: str) -> None:
         print(message)
 
 
+def migrate_user_config(config_path: Path) -> None:
+    if not config_path.exists():
+        return
+
+    try:
+        with config_path.open("r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle) or {}
+    except Exception:
+        return
+
+    if not isinstance(config, dict):
+        return
+
+    universe = config.setdefault("universe", {})
+    if not isinstance(universe, dict):
+        return
+
+    changed = False
+    if universe.get("sources") == ["nasdaq", "dow", "sp500"]:
+        universe["sources"] = ["us_common"]
+        changed = True
+
+    if universe.get("min_market_cap") == 20_000_000_000:
+        universe["min_market_cap"] = 0
+        changed = True
+
+    if not changed:
+        return
+
+    with config_path.open("w", encoding="utf-8") as handle:
+        yaml.safe_dump(config, handle, allow_unicode=True, sort_keys=False)
+
+
 def ensure_user_files() -> Path:
     data_dir = user_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -47,6 +82,7 @@ def ensure_user_files() -> Path:
     user_config = data_dir / "config.yaml"
     if bundled_config.exists() and not user_config.exists():
         shutil.copy2(bundled_config, user_config)
+    migrate_user_config(user_config)
 
     return data_dir
 

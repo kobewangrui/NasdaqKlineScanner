@@ -147,7 +147,7 @@ def is_china_related(stock: StockInfo, exclude_countries: list[str], keywords: l
 
 def normalize_universe_sources(sources: list[str] | tuple[str, ...] | str | None) -> list[str]:
     if sources is None:
-        return ["nasdaq"]
+        return ["us_common"]
     if isinstance(sources, str):
         raw_sources = [sources]
     else:
@@ -155,6 +155,15 @@ def normalize_universe_sources(sources: list[str] | tuple[str, ...] | str | None
 
     normalized: list[str] = []
     aliases = {
+        "all": "us_common",
+        "allus": "us_common",
+        "all_us": "us_common",
+        "us": "us_common",
+        "uscommon": "us_common",
+        "us_common": "us_common",
+        "common": "us_common",
+        "commonstock": "us_common",
+        "commonstocks": "us_common",
         "nasdaq": "nasdaq",
         "dow": "dow",
         "dowjones": "dow",
@@ -172,7 +181,7 @@ def normalize_universe_sources(sources: list[str] | tuple[str, ...] | str | None
         canonical = aliases.get(key, key)
         if canonical and canonical not in normalized:
             normalized.append(canonical)
-    return normalized or ["nasdaq"]
+    return normalized or ["us_common"]
 
 
 def fetch_nasdaq_screener(exchange: str = "NASDAQ", limit: int = 10_000, timeout: int = 30) -> list[dict[str, Any]]:
@@ -298,6 +307,12 @@ def build_universe(
     screener_rows = fetch_screener_rows(screener_exchanges or ["NASDAQ", "NYSE", "AMEX"], timeout=timeout)
     screener_by_symbol = {str(_pick(row, "symbol")).strip().upper(): row for row in screener_rows}
     selected_rows: dict[str, dict[str, Any]] = {}
+
+    if "us_common" in sources:
+        for row in screener_rows:
+            symbol = str(_pick(row, "symbol")).strip().upper()
+            if symbol:
+                selected_rows[symbol] = row
 
     if "nasdaq" in sources:
         for row in screener_rows:

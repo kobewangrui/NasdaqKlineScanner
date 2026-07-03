@@ -1,6 +1,6 @@
 # 美股K线形态扫描系统
 
-这是一个面向 Windows 桌面使用的美股 K 线形态扫描工具。系统会获取 NASDAQ 全市场、标普 500 和道琼斯成分股股票池，支持日线与 4 小时 K 线筛选，再扫描以下形态：
+这是一个面向 Windows 桌面使用的美股 K 线形态扫描工具。系统会获取 NASDAQ、NYSE、AMEX 普通股股票池，支持日线与 4 小时 K 线筛选，再扫描以下形态：
 
 - 头肩底
 - 头肩顶
@@ -12,7 +12,7 @@
 
 ## 重要说明
 
-系统默认使用 NASDAQ screener 接口获取股票池和市值信息，并补充标普 500、道琼斯成分股；日线使用 NASDAQ historical 接口，4 小时 K 线使用 Yahoo chart 数据聚合。每轮扫描都会显示最新 K 线时间，便于确认数据新鲜度。
+系统默认使用 NASDAQ screener 接口获取 NASDAQ、NYSE、AMEX 普通股股票池和市值信息；日线使用 NASDAQ historical 接口，4 小时 K 线使用 Yahoo chart 数据聚合。每轮扫描都会显示最新 K 线时间，便于确认数据新鲜度。
 
 免费接口通常不是交易所级逐笔实时行情，日线或 4 小时数据在盘中、非交易日或美股休市时可能滞后。本系统适合形态预筛和盘后复盘，不应直接作为下单依据。如果后续需要分钟级或逐笔推送，需要接入 Polygon、FMP、Alpha Vantage、Nasdaq Data Link 等付费行情源，并替换数据 provider。
 
@@ -121,7 +121,7 @@ python -m scanner.scan --max-symbols 10 --output output\signals_smoke.csv
 人工验收点：
 
 - Windows 安装版能以软件窗口打开，不跳外部浏览器。
-- 股票池默认覆盖 NASDAQ 全市场、标普 500 和道琼斯成分股；市值门槛和过滤关键词可在配置中调整。
+- 股票池默认覆盖 NASDAQ、NYSE、AMEX 普通股；市值门槛和过滤关键词可在配置中调整。
 - 默认形态为 2B 底部假突破，信号确认窗口为最近 1 到 3 个交易日。
 - 桌面端 K 线图使用 TradingView Lightweight Charts，均线只显示 MA200。
 - 页面显示最新 K 线日期。

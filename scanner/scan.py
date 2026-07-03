@@ -22,12 +22,12 @@ def scan_universe(
         enabled_patterns = normalize_enabled_patterns(deep_get(config, "patterns.default_enabled", None))
 
     universe = build_universe(
-        min_market_cap=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)),
+        min_market_cap=float(deep_get(config, "universe.min_market_cap", 0)),
         max_symbols=max_symbols if max_symbols is not None else deep_get(config, "universe.max_symbols", None),
         exclude_countries=list(deep_get(config, "universe.exclude_countries", [])),
         china_name_keywords=list(deep_get(config, "universe.china_name_keywords", [])),
         timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
-        sources=deep_get(config, "universe.sources", ["nasdaq"]),
+        sources=deep_get(config, "universe.sources", ["us_common"]),
         screener_exchanges=list(deep_get(config, "universe.screener_exchanges", ["NASDAQ", "NYSE", "AMEX"])),
     )
     symbols = [stock.yahoo_symbol for stock in universe]

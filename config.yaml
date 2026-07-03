@@ -1,13 +1,11 @@
 universe:
   sources:
-    - nasdaq
-    - dow
-    - sp500
+    - us_common
   screener_exchanges:
     - NASDAQ
     - NYSE
     - AMEX
-  min_market_cap: 20000000000
+  min_market_cap: 0
   max_symbols:
   exclude_countries: []
   china_name_keywords: []

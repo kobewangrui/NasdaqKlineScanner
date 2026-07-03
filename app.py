@@ -108,7 +108,7 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
             "最低市值（亿美元）",
             min_value=0.0,
             max_value=50_000.0,
-            value=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)) / 100_000_000,
+            value=float(deep_get(config, "universe.min_market_cap", 0)) / 100_000_000,
             step=10.0,
         )
         max_symbols = st.slider(
@@ -252,12 +252,12 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
 
 def run_scan(config: dict[str, Any], refresh_key: int = 0) -> tuple[list[StockInfo], dict[str, pd.DataFrame], list[PatternSignal]]:
     universe = cached_universe(
-        min_market_cap=float(deep_get(config, "universe.min_market_cap", 20_000_000_000)),
+        min_market_cap=float(deep_get(config, "universe.min_market_cap", 0)),
         max_symbols=deep_get(config, "universe.max_symbols", None),
         exclude_countries=tuple(deep_get(config, "universe.exclude_countries", [])),
         china_name_keywords=tuple(deep_get(config, "universe.china_name_keywords", [])),
         timeout=int(deep_get(config, "data.request_timeout_seconds", 30)),
-        sources=tuple(deep_get(config, "universe.sources", ["nasdaq"])),
+        sources=tuple(deep_get(config, "universe.sources", ["us_common"])),
         screener_exchanges=tuple(deep_get(config, "universe.screener_exchanges", ["NASDAQ", "NYSE", "AMEX"])),
     )
     histories = cached_histories(
@@ -421,7 +421,7 @@ def render_results(
 def main() -> None:
     st.set_page_config(page_title="美股K线形态扫描", layout="wide")
     st.title("美股K线形态扫描")
-    st.caption("覆盖 NASDAQ 全市场、标普500和道琼斯成分股，支持日线/4小时K线筛选；免费行情源可能延迟。")
+    st.caption("覆盖 NASDAQ、NYSE、AMEX 普通股，支持日线/4小时K线筛选；免费行情源可能延迟。")
 
     base_config = load_config()
     config = build_runtime_config(base_config)
