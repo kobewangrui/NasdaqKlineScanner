@@ -1,6 +1,6 @@
 # 美股K线形态扫描系统
 
-这是一个面向 Windows 桌面和 Android 手机的美股 K 线形态扫描工具。系统会获取 NASDAQ 全市场、标普 500 和道琼斯成分股股票池，支持日线与 4 小时 K 线筛选，再扫描以下形态：
+这是一个面向 Windows 桌面使用的美股 K 线形态扫描工具。系统会获取 NASDAQ 全市场、标普 500 和道琼斯成分股股票池，支持日线与 4 小时 K 线筛选，再扫描以下形态：
 
 - 头肩底
 - 头肩顶
@@ -48,25 +48,6 @@ release\NasdaqKlineScanner-portable.zip
 NasdaqKlineScanner.exe
 ```
 
-### Android APK
-
-当前 APK 输出位置：
-
-```text
-release\NasdaqKlineScanner-android-debug.apk
-```
-
-安装方式：
-
-1. 把 APK 传到安卓手机。
-2. 在手机上打开 APK。
-3. 按系统提示允许“安装未知来源应用”。
-4. 安装完成后，从手机桌面打开“美股K线扫描”。
-
-Android 版是原生手机应用，不需要浏览器，也不需要连接电脑上的本地服务。打开后会自动扫描一次；勾选“实时监测”后，会按设定秒数自动刷新，默认 300 秒，最小 60 秒。
-
-当前 APK 是 debug 签名，适合个人手机安装测试。正式分发给更多用户时，建议配置 release keystore 并生成正式签名包。
-
 ## 开发环境
 
 ### Python 桌面版
@@ -102,37 +83,6 @@ python -m scanner.scan --max-symbols 100 --output output\signals.csv
 python -m scanner.scan --watch --interval 300 --max-symbols 350 --output output\signals_live.csv
 ```
 
-### Android 版
-
-Android 源码位于：
-
-```text
-android\
-```
-
-主要文件：
-
-```text
-android\app\src\main\java\com\kobewangrui\nasdaqklinescanner\DataClient.java
-android\app\src\main\java\com\kobewangrui\nasdaqklinescanner\PatternScanner.java
-android\app\src\main\java\com\kobewangrui\nasdaqklinescanner\KLineChartView.java
-android\app\src\main\java\com\kobewangrui\nasdaqklinescanner\MainActivity.java
-```
-
-Android 打包脚本会在项目目录下自动下载便携式 JDK 17、Android SDK 命令行工具和 Gradle：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1
-```
-
-首次运行会比较久，后续会复用 `.android-build\` 缓存。
-
-如果本机已经配置好 JDK、Android SDK 和 Gradle，也可以跳过工具下载：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1 -SkipToolSetup
-```
-
 ## 打包流程
 
 ### Windows exe 和安装包
@@ -158,31 +108,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build_release.ps1 -SkipInstalle
 
 Windows 打包依赖 PyInstaller、pywebview 和 Inno Setup。如果没有 Inno Setup，脚本仍会生成 portable zip，并提示安装 Inno Setup 后重新生成安装包。
 
-### Android APK
-
-生成可安装测试 APK：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1
-```
-
-输出：
-
-```text
-release\NasdaqKlineScanner-android-debug.apk
-```
-
-校验 APK 签名：
-
-```powershell
-$javaExe = Get-ChildItem .android-build\jdk -Recurse -Filter java.exe | Select-Object -First 1
-$env:JAVA_HOME = Split-Path (Split-Path $javaExe.FullName -Parent) -Parent
-$env:Path="$env:JAVA_HOME\bin;$env:Path"
-& .android-build\sdk\build-tools\35.0.0\apksigner.bat verify --verbose release\NasdaqKlineScanner-android-debug.apk
-```
-
-看到 `Verifies` 且 v2 签名为 `true` 即表示 APK 签名有效。
-
 ## 测试与验收
 
 每次修改后建议执行：
@@ -191,17 +116,15 @@ $env:Path="$env:JAVA_HOME\bin;$env:Path"
 python -m compileall launcher.py app.py scanner scripts
 python scripts\smoke_test.py
 python -m scanner.scan --max-symbols 10 --output output\signals_smoke.csv
-powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1
 ```
 
 人工验收点：
 
 - Windows 安装版能以软件窗口打开，不跳外部浏览器。
-- Android APK 能安装并从手机桌面打开。
 - 股票池默认覆盖 NASDAQ 全市场、标普 500 和道琼斯成分股；市值门槛和过滤关键词可在配置中调整。
 - 默认形态为 2B 底部假突破，信号确认窗口为最近 1 到 3 个交易日。
 - 桌面端 K 线图使用 TradingView Lightweight Charts，均线只显示 MA200。
-- 页面或手机端显示最新 K 线日期。
+- 页面显示最新 K 线日期。
 - 开启实时监测后能按间隔自动重新扫描。
 
 ## 项目结构
@@ -217,11 +140,9 @@ scanner\
   data_sources.py              NASDAQ 股票池和日线数据源
   patterns.py                  形态识别规则
   scan.py                      命令行扫描和监测
-android\                       Android 原生 APK 工程
 scripts\
   smoke_test.py                Python 规则 smoke test
   build_release.ps1            Windows 打包脚本
-  build_android.ps1            Android APK 打包脚本
 packaging\
   NasdaqKlineScanner.spec      PyInstaller 配置
   installer.iss                Inno Setup 安装包脚本
@@ -229,26 +150,19 @@ packaging\
 
 ## 维护建议
 
-如果只调整筛选阈值、刷新间隔或形态参数，优先修改 `config.yaml` 和 Android 端 `PatternScanner.java` 中对应常量，保持桌面版和手机端规则一致。
+如果只调整筛选阈值、刷新间隔或形态参数，优先修改 `config.yaml`。
 
 如果 NASDAQ 接口字段变化，优先检查：
 
 ```text
 scanner\data_sources.py
-android\app\src\main\java\com\kobewangrui\nasdaqklinescanner\DataClient.java
 ```
-
-如果要正式发布 Android 版，需要新增 release keystore，不要把 keystore 密码提交到仓库。可以使用本地 `local.properties` 或环境变量保存签名配置。
 
 ## 常见问题
 
 ### 数据日期为什么不是今天？
 
 系统扫描的是日线。盘中、盘前、盘后、周末或美股假期时，最新完整日线可能是前一个交易日。请以界面显示的最新 K 线日期为准。
-
-### 安卓提示未知来源怎么办？
-
-这是侧载 APK 的正常提示。个人使用时可以在系统设置里允许当前文件管理器或浏览器安装未知来源应用。正式分发建议使用正式签名并通过可信渠道发布。
 
 ### Windows 提示未知发布者怎么办？
 

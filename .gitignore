@@ -10,8 +10,3 @@ build/
 dist/
 install_test/
 release/
-.android-build/
-android/.gradle/
-android/local.properties
-android/build/
-android/app/build/
