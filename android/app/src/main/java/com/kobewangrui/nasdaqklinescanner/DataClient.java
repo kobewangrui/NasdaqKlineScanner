@@ -57,6 +57,7 @@ final class DataClient {
             String country = row.optString("country", "").trim();
             String sector = row.optString("sector", "").trim();
             String industry = row.optString("industry", "").trim();
+            String exchange = row.optString("exchange", "NASDAQ").trim();
 
             if (marketCap < minMarketCap) {
                 continue;
@@ -65,7 +66,7 @@ final class DataClient {
                 continue;
             }
 
-            Models.StockInfo stock = new Models.StockInfo(symbol, name, marketCap, country, sector, industry);
+            Models.StockInfo stock = new Models.StockInfo(symbol, name, marketCap, country, sector, industry, exchange);
             if (isChinaRelated(stock)) {
                 continue;
             }

@@ -91,7 +91,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NASDAQ K线扫描");
+        title.setText("美股K线扫描");
         title.setTextColor(Color.rgb(24, 33, 47));
         title.setTextSize(20);
         title.setGravity(Gravity.CENTER_VERTICAL);
@@ -139,7 +139,7 @@ public final class MainActivity extends Activity {
         statusRow.addView(progressBar, new LinearLayout.LayoutParams(dp(28), dp(28)));
 
         statusText = new TextView(this);
-        statusText.setText("准备扫描千亿以上 NASDAQ 股票");
+        statusText.setText("准备扫描美股股票池");
         statusText.setTextColor(Color.rgb(69, 79, 94));
         statusText.setTextSize(13);
         statusText.setSingleLine(false);
@@ -191,7 +191,7 @@ public final class MainActivity extends Activity {
         scanning = true;
         scanButton.setEnabled(false);
         progressBar.setVisibility(View.VISIBLE);
-        statusText.setText("正在获取 NASDAQ 股票池...");
+        statusText.setText("正在获取美股股票池...");
         detailText.setText("");
         selectedIndex = -1;
         signalAdapter.setSignals(new ArrayList<>());
@@ -324,10 +324,12 @@ public final class MainActivity extends Activity {
         Models.StockInfo stock = currentResult == null ? null : currentResult.stocks.get(signal.symbol);
         String company = stock == null ? "" : stock.name;
         String cap = stock == null ? "" : String.format(Locale.US, "市值 %.1fB | ", stock.marketCapBillion());
+        String market = stock == null ? "-" : stock.exchange;
         detailText.setText(signal.symbol + " " + company
                 + "\n" + signal.pattern + " | " + signal.status + " | 评分 "
                 + String.format(Locale.US, "%.1f", signal.score)
-                + "\n" + cap + "最新K线 " + valueText(signal.details.get("latest_bar_date"))
+                + "\n" + cap + "市场 " + market
+                + " | 最新K线 " + valueText(signal.details.get("latest_bar_date"))
                 + " | 最新收盘 " + numberText(signal.details.get("latest_close"))
                 + "\n" + detailLine(signal));
     }
@@ -338,6 +340,15 @@ public final class MainActivity extends Activity {
                     + " | 头部 " + valueText(signal.details.get("head_date"))
                     + " | 右肩 " + valueText(signal.details.get("right_shoulder_date"))
                     + " | 颈线 " + numberText(signal.details.get("neckline"));
+        }
+        if (signal.details.containsKey("streak_start")) {
+            return "连续区间 " + valueText(signal.details.get("streak_start"))
+                    + " 至 " + valueText(signal.details.get("streak_end"))
+                    + " | 满足 " + valueText(signal.details.get("qualified_shadow_days"))
+                    + "/" + valueText(signal.details.get("streak_days"))
+                    + " | 平均影线 " + percentText(signal.details.get("avg_shadow_pct"))
+                    + " | 最低影线 " + percentText(signal.details.get("min_observed_shadow_pct"))
+                    + " | 区间涨跌 " + percentText(signal.details.get("streak_return_pct"));
         }
         return "盘整 " + valueText(signal.details.get("box_start"))
                 + " 至 " + valueText(signal.details.get("box_end"))
@@ -371,6 +382,13 @@ public final class MainActivity extends Activity {
     private String numberText(Object value) {
         if (value instanceof Number) {
             return String.format(Locale.US, "%.2f", ((Number) value).doubleValue());
+        }
+        return valueText(value);
+    }
+
+    private String percentText(Object value) {
+        if (value instanceof Number) {
+            return String.format(Locale.US, "%.1f%%", ((Number) value).doubleValue() * 100.0);
         }
         return valueText(value);
     }
@@ -422,10 +440,11 @@ public final class MainActivity extends Activity {
             TextView secondary = (TextView) item.getChildAt(1);
             Models.StockInfo stock = currentResult == null ? null : currentResult.stocks.get(signal.symbol);
             String cap = stock == null ? "" : String.format(Locale.US, " | %.1fB", stock.marketCapBillion());
+            String market = stock == null ? "-" : stock.exchange;
             primary.setText(signal.symbol + "  " + signal.pattern + "  "
                     + String.format(Locale.US, "%.1f", signal.score));
             primary.setTextColor(signal.bullish() ? Color.rgb(174, 45, 45) : Color.rgb(24, 113, 72));
-            secondary.setText(signal.status + cap + " | " + valueText(signal.details.get("latest_bar_date")));
+            secondary.setText(market + " | " + signal.status + cap + " | " + valueText(signal.details.get("latest_bar_date")));
             item.setBackgroundColor(position == selected ? Color.rgb(232, 238, 247) : Color.WHITE);
             return item;
         }

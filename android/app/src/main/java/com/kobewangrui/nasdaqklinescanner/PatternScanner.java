@@ -13,6 +13,8 @@ final class PatternScanner {
     private static final int CONFIRM_DAYS = 3;
     private static final String PATTERN_TWO_B_BOTTOM = "2B底部假突破";
     private static final String PATTERN_TWO_B_TOP = "2B顶部假突破";
+    private static final String PATTERN_FOUR_LOWER_SHADOW = "连续4日下影线>50%";
+    private static final String PATTERN_FOUR_UPPER_SHADOW = "连续4日上影线>50%";
     private static final double BREAKOUT_BUFFER = 0.01;
     private static final double MIN_REBOUND = 0.04;
 
@@ -26,6 +28,10 @@ final class PatternScanner {
     private static final double TWO_B_BREAK_PCT = 0.01;
     private static final double TWO_B_REENTRY_BUFFER = 0.002;
     private static final boolean TWO_B_REQUIRE_CLOSE_OUTSIDE = false;
+    private static final double TWO_B_MIN_BODY_PCT = 0.45;
+    private static final int SHADOW_STREAK_DAYS = 4;
+    private static final double SHADOW_MIN_PCT = 0.50;
+    private static final int SHADOW_ALLOWED_MISSES = 1;
 
     private PatternScanner() {
     }
@@ -37,11 +43,8 @@ final class PatternScanner {
             return signals;
         }
 
-        for (Models.PatternSignal signal : detectTwoB(symbol, recent)) {
-            if (PATTERN_TWO_B_BOTTOM.equals(signal.pattern)) {
-                signals.add(signal);
-            }
-        }
+        signals.addAll(detectTwoB(symbol, recent));
+        signals.addAll(detectShadowStreaks(symbol, recent));
 
         LocalDate latest = recent.get(recent.size() - 1).date;
         for (Models.PatternSignal signal : signals) {
@@ -49,6 +52,109 @@ final class PatternScanner {
         }
         signals.sort((left, right) -> Double.compare(right.score, left.score));
         return signals;
+    }
+
+    private static List<Models.PatternSignal> detectShadowStreaks(String symbol, List<Models.Bar> recent) {
+        List<Models.PatternSignal> signals = new ArrayList<>();
+        Models.PatternSignal lower = detectShadowStreak(symbol, recent, PATTERN_FOUR_LOWER_SHADOW, true);
+        if (lower != null) {
+            signals.add(lower);
+        }
+        Models.PatternSignal upper = detectShadowStreak(symbol, recent, PATTERN_FOUR_UPPER_SHADOW, false);
+        if (upper != null) {
+            signals.add(upper);
+        }
+        return signals;
+    }
+
+    private static Models.PatternSignal detectShadowStreak(
+            String symbol,
+            List<Models.Bar> recent,
+            String pattern,
+            boolean lower
+    ) {
+        if (recent.size() < SHADOW_STREAK_DAYS) {
+            return null;
+        }
+
+        Models.PatternSignal best = null;
+        int requiredDays = Math.max(1, SHADOW_STREAK_DAYS - SHADOW_ALLOWED_MISSES);
+        int firstEnd = Math.max(SHADOW_STREAK_DAYS - 1, recent.size() - CONFIRM_DAYS);
+        for (int end = firstEnd; end < recent.size(); end++) {
+            int start = end - SHADOW_STREAK_DAYS + 1;
+            if (start < 0) {
+                continue;
+            }
+
+            int qualifiedDays = 0;
+            double sumRatio = 0.0;
+            double minRatio = Double.POSITIVE_INFINITY;
+            double maxRatio = Double.NEGATIVE_INFINITY;
+            double sumWindowRatio = 0.0;
+            double minWindowRatio = Double.POSITIVE_INFINITY;
+            int validWindowDays = 0;
+            for (int index = start; index <= end; index++) {
+                double ratio = shadowRatio(recent.get(index), lower);
+                if (Double.isNaN(ratio) || Double.isInfinite(ratio)) {
+                    continue;
+                }
+                sumWindowRatio += ratio;
+                minWindowRatio = Math.min(minWindowRatio, ratio);
+                validWindowDays++;
+                if (ratio > SHADOW_MIN_PCT) {
+                    qualifiedDays++;
+                    sumRatio += ratio;
+                    minRatio = Math.min(minRatio, ratio);
+                    maxRatio = Math.max(maxRatio, ratio);
+                }
+            }
+            if (qualifiedDays < requiredDays) {
+                continue;
+            }
+
+            Models.Bar startBar = recent.get(start);
+            Models.Bar endBar = recent.get(end);
+            double avgRatio = sumRatio / qualifiedDays;
+            double avgWindowRatio = validWindowDays == 0 ? Double.NaN : sumWindowRatio / validWindowDays;
+            double streakReturn = startBar.close == 0.0 ? Double.NaN : (endBar.close - startBar.close) / startBar.close;
+            double recencyBonus = Math.max(0.0, 8.0 - (recent.size() - end - 1) * 2.0);
+            double score = 45.0
+                    + (avgRatio - SHADOW_MIN_PCT) * 90.0
+                    + (minRatio - SHADOW_MIN_PCT) * 90.0
+                    + Math.max(0, qualifiedDays - requiredDays) * 4.0
+                    + recencyBonus;
+
+            Models.PatternSignal signal = new Models.PatternSignal(
+                    symbol,
+                    pattern,
+                    lower ? "bullish" : "bearish",
+                    "连续" + SHADOW_STREAK_DAYS + "日中" + qualifiedDays + "日"
+                            + (lower ? "下" : "上") + "影线>50%",
+                    clamp(score),
+                    endBar.date
+            );
+            signal.details.put("streak_start", startBar.date);
+            signal.details.put("streak_end", endBar.date);
+            signal.details.put("shadow_side", lower ? "lower" : "upper");
+            signal.details.put("streak_days", SHADOW_STREAK_DAYS);
+            signal.details.put("qualified_shadow_days", qualifiedDays);
+            signal.details.put("required_shadow_days", requiredDays);
+            signal.details.put("allowed_shadow_misses", SHADOW_ALLOWED_MISSES);
+            signal.details.put("min_shadow_pct", SHADOW_MIN_PCT);
+            signal.details.put("avg_shadow_pct", avgRatio);
+            signal.details.put("min_observed_shadow_pct", minRatio);
+            signal.details.put("max_observed_shadow_pct", maxRatio);
+            signal.details.put("avg_window_shadow_pct", avgWindowRatio);
+            signal.details.put("min_window_shadow_pct", minWindowRatio);
+            signal.details.put("streak_start_close", startBar.close);
+            signal.details.put("streak_end_close", endBar.close);
+            signal.details.put("streak_return_pct", streakReturn);
+            signal.details.put("latest_close", recent.get(recent.size() - 1).close);
+            if (best == null || signal.score > best.score) {
+                best = signal;
+            }
+        }
+        return best;
     }
 
     private static Models.PatternSignal detectInverseHeadShoulders(String symbol, List<Models.Bar> recent) {
@@ -241,12 +347,27 @@ final class PatternScanner {
             double recencyBonus = Math.max(0.0, 12.0 - (recent.size() - breakIndex) * 0.6);
 
             boolean brokeDown = breakBar.low <= boxLow * (1.0 - TWO_B_BREAK_PCT);
+            double breakBodyPct = candleBodyRatio(breakBar);
+            boolean breakIsLargeBearish = breakBar.close < breakBar.open && breakBodyPct >= TWO_B_MIN_BODY_PCT;
             boolean closedDown = breakBar.close < boxLow * (1.0 - TWO_B_REENTRY_BUFFER);
-            boolean reenteredUp = reentryBar.close >= boxLow * (1.0 + TWO_B_REENTRY_BUFFER);
+            double reentryBodyPct = candleBodyRatio(reentryBar);
+            boolean reentryIsLargeBullish = reentryBar.close > reentryBar.open && reentryBodyPct >= TWO_B_MIN_BODY_PCT;
+            boolean gapUp = reentryBar.open > breakBar.close * (1.0 + TWO_B_REENTRY_BUFFER);
+            boolean engulfedBreakBody = reentryBar.close >= breakBar.open * (1.0 + TWO_B_REENTRY_BUFFER);
             boolean reentryNotFarAbove = reentryBar.close <= boxHigh * 1.04;
-            if (brokeDown && (closedDown || !TWO_B_REQUIRE_CLOSE_OUTSIDE) && reenteredUp && reentryNotFarAbove) {
+            boolean gapOpenNotFarAbove = reentryBar.open <= boxHigh * 1.04;
+            boolean returnedToBoxByClose = reentryBar.close >= boxLow * (1.0 + TWO_B_REENTRY_BUFFER)
+                    && reentryNotFarAbove;
+            boolean returnedToBoxByGap = gapUp
+                    && reentryBar.open >= boxLow * (1.0 + TWO_B_REENTRY_BUFFER)
+                    && gapOpenNotFarAbove;
+            boolean returnedToBox = returnedToBoxByClose || returnedToBoxByGap;
+            boolean reenteredUp = engulfedBreakBody && returnedToBox;
+            double reentryPrice = returnedToBoxByClose ? reentryBar.close : reentryBar.open;
+            String reentryMethod = gapUp ? "gap_engulf" : "close_engulf";
+            if (brokeDown && breakIsLargeBearish && closedDown && reentryIsLargeBullish && reenteredUp && reentryNotFarAbove) {
                 double breakStrength = (boxLow - breakBar.low) / boxLow;
-                double reentryStrength = (reentryBar.close - boxLow) / Math.max(boxHigh - boxLow, 1e-9);
+                double reentryStrength = (reentryPrice - boxLow) / Math.max(boxHigh - boxLow, 1e-9);
                 double score = 50.0 + (TWO_B_MAX_BOX_RANGE - boxRangePct) * 140.0
                         + breakStrength * 500.0
                         + reentryStrength * 16.0
@@ -255,12 +376,25 @@ final class PatternScanner {
                         symbol,
                         PATTERN_TWO_B_BOTTOM,
                         "bullish",
-                        "跌破后拉回区间",
+                        "大阴跌破后大阳反包回区间",
                         clamp(score),
                         reentryBar.date
                 );
                 putTwoBDetails(signal.details, box, boxLow, boxHigh, breakBar, reentryBar, latestClose);
+                signal.details.put("break_open", breakBar.open);
+                signal.details.put("break_high", breakBar.high);
+                signal.details.put("break_close", breakBar.close);
                 signal.details.put("break_low", breakBar.low);
+                signal.details.put("break_body_pct", breakBodyPct);
+                signal.details.put("reentry_open", reentryBar.open);
+                signal.details.put("reentry_high", reentryBar.high);
+                signal.details.put("reentry_low", reentryBar.low);
+                signal.details.put("reentry_body_pct", reentryBodyPct);
+                signal.details.put("reentry_price", reentryPrice);
+                signal.details.put("reentry_method", reentryMethod);
+                signal.details.put("reentry_gap_up", gapUp);
+                signal.details.put("reentry_engulfed_break_body", engulfedBreakBody);
+                signal.details.put("reentry_returned_to_box", returnedToBox);
                 if (bestBottom == null || signal.score > bestBottom.score) {
                     bestBottom = signal;
                 }
@@ -268,11 +402,16 @@ final class PatternScanner {
 
             boolean brokeUp = breakBar.high >= boxHigh * (1.0 + TWO_B_BREAK_PCT);
             boolean closedUp = breakBar.close > boxHigh * (1.0 + TWO_B_REENTRY_BUFFER);
-            boolean reenteredDown = reentryBar.close <= boxHigh * (1.0 - TWO_B_REENTRY_BUFFER);
-            boolean reentryNotFarBelow = reentryBar.close >= boxLow * 0.96;
+            boolean reenteredDownByClose = reentryBar.close <= boxHigh * (1.0 - TWO_B_REENTRY_BUFFER);
+            boolean reenteredDownByGap = reentryBar.open <= boxHigh * (1.0 - TWO_B_REENTRY_BUFFER)
+                    && reentryBar.open < breakBar.close * (1.0 - TWO_B_REENTRY_BUFFER);
+            boolean reenteredDown = reenteredDownByClose || reenteredDownByGap;
+            reentryPrice = reenteredDownByClose ? reentryBar.close : reentryBar.open;
+            reentryMethod = reenteredDownByClose ? "close" : "gap_open";
+            boolean reentryNotFarBelow = reentryBar.close >= boxLow * 0.96 || reenteredDownByGap;
             if (brokeUp && (closedUp || !TWO_B_REQUIRE_CLOSE_OUTSIDE) && reenteredDown && reentryNotFarBelow) {
                 double breakStrength = (breakBar.high - boxHigh) / boxHigh;
-                double reentryStrength = (boxHigh - reentryBar.close) / Math.max(boxHigh - boxLow, 1e-9);
+                double reentryStrength = (boxHigh - reentryPrice) / Math.max(boxHigh - boxLow, 1e-9);
                 double score = 50.0 + (TWO_B_MAX_BOX_RANGE - boxRangePct) * 140.0
                         + breakStrength * 500.0
                         + reentryStrength * 16.0
@@ -287,6 +426,9 @@ final class PatternScanner {
                 );
                 putTwoBDetails(signal.details, box, boxLow, boxHigh, breakBar, reentryBar, latestClose);
                 signal.details.put("break_high", breakBar.high);
+                signal.details.put("reentry_open", reentryBar.open);
+                signal.details.put("reentry_price", reentryPrice);
+                signal.details.put("reentry_method", reentryMethod);
                 if (bestTop == null || signal.score > bestTop.score) {
                     bestTop = signal;
                 }
@@ -446,6 +588,25 @@ final class PatternScanner {
             high = Math.max(high, bar.high);
         }
         return high;
+    }
+
+    private static double shadowRatio(Models.Bar bar, boolean lower) {
+        double range = bar.high - bar.low;
+        if (range <= 0) {
+            return Double.NaN;
+        }
+        if (lower) {
+            return (Math.min(bar.open, bar.close) - bar.low) / range;
+        }
+        return (bar.high - Math.max(bar.open, bar.close)) / range;
+    }
+
+    private static double candleBodyRatio(Models.Bar bar) {
+        double range = bar.high - bar.low;
+        if (range <= 0) {
+            return 0.0;
+        }
+        return Math.abs(bar.close - bar.open) / range;
     }
 
     private static boolean valid(double value) {

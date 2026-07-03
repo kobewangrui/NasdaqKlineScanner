@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from io import StringIO
 from typing import Any, Iterable
 import math
 import re
@@ -14,6 +15,9 @@ import yfinance as yf
 
 NASDAQ_SCREENER_URL = "https://api.nasdaq.com/api/screener/stocks"
 NASDAQ_HISTORY_URL = "https://api.nasdaq.com/api/quote/{symbol}/historical"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+SP500_COMPANIES_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+DOW_COMPANIES_URL = "https://en.wikipedia.org/wiki/Dow_Jones_Industrial_Average"
 
 
 NASDAQ_HEADERS = {
@@ -25,6 +29,24 @@ NASDAQ_HEADERS = {
     "Origin": "https://www.nasdaq.com",
     "Referer": "https://www.nasdaq.com/market-activity/stocks/screener",
 }
+
+
+def _nasdaq_get(url: str, *, params: dict[str, Any], headers: dict[str, str], timeout: int) -> requests.Response:
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            session = requests.Session()
+            session.trust_env = False
+            response = session.get(url, params=params, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("NASDAQ request failed without an exception.")
 
 
 @dataclass(frozen=True)
@@ -123,21 +145,139 @@ def is_china_related(stock: StockInfo, exclude_countries: list[str], keywords: l
     return any(keyword.casefold() in name for keyword in keywords)
 
 
-def fetch_nasdaq_screener(limit: int = 10_000, timeout: int = 30) -> list[dict[str, Any]]:
+def normalize_universe_sources(sources: list[str] | tuple[str, ...] | str | None) -> list[str]:
+    if sources is None:
+        return ["nasdaq"]
+    if isinstance(sources, str):
+        raw_sources = [sources]
+    else:
+        raw_sources = list(sources)
+
+    normalized: list[str] = []
+    aliases = {
+        "nasdaq": "nasdaq",
+        "dow": "dow",
+        "dowjones": "dow",
+        "dow_jones": "dow",
+        "djia": "dow",
+        "sp": "sp500",
+        "s&p": "sp500",
+        "s&p500": "sp500",
+        "s&p_500": "sp500",
+        "sp500": "sp500",
+        "standardpoors500": "sp500",
+    }
+    for source in raw_sources:
+        key = re.sub(r"[\s\-.&]+", "", str(source).strip().casefold())
+        canonical = aliases.get(key, key)
+        if canonical and canonical not in normalized:
+            normalized.append(canonical)
+    return normalized or ["nasdaq"]
+
+
+def fetch_nasdaq_screener(exchange: str = "NASDAQ", limit: int = 10_000, timeout: int = 30) -> list[dict[str, Any]]:
     params = {
         "tableonly": "true",
         "limit": str(limit),
         "offset": "0",
-        "exchange": "NASDAQ",
+        "exchange": exchange.upper(),
         "download": "true",
     }
-    response = requests.get(NASDAQ_SCREENER_URL, params=params, headers=NASDAQ_HEADERS, timeout=timeout)
-    response.raise_for_status()
+    response = _nasdaq_get(NASDAQ_SCREENER_URL, params=params, headers=NASDAQ_HEADERS, timeout=timeout)
     payload = response.json()
     rows = payload.get("data", {}).get("rows", [])
     if not isinstance(rows, list):
         raise ValueError("NASDAQ screener response did not contain a row list.")
     return rows
+
+
+def fetch_screener_rows(
+    exchanges: list[str] | tuple[str, ...] | None = None,
+    timeout: int = 30,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for exchange in exchanges or ["NASDAQ"]:
+        exchange_name = str(exchange).strip().upper()
+        if not exchange_name:
+            continue
+        try:
+            exchange_rows = fetch_nasdaq_screener(exchange=exchange_name, timeout=timeout)
+        except Exception:
+            continue
+        for row in exchange_rows:
+            symbol = str(_pick(row, "symbol")).strip().upper()
+            key = (exchange_name, symbol)
+            if symbol and key not in seen:
+                next_row = dict(row)
+                next_row.setdefault("exchange", exchange_name)
+                rows.append(next_row)
+                seen.add(key)
+    return rows
+
+
+def fetch_wikipedia_table(url: str, timeout: int = 30) -> list[pd.DataFrame]:
+    response = requests.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+    response.raise_for_status()
+    return pd.read_html(StringIO(response.text))
+
+
+def fetch_sp500_constituents(timeout: int = 30) -> list[dict[str, Any]]:
+    tables = fetch_wikipedia_table(SP500_COMPANIES_URL, timeout=timeout)
+    table = next((item for item in tables if {"Symbol", "Security"}.issubset(set(map(str, item.columns)))), None)
+    if table is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for _, row in table.iterrows():
+        rows.append(
+            {
+                "symbol": str(row.get("Symbol", "")).strip(),
+                "name": str(row.get("Security", "")).strip(),
+                "sector": str(row.get("GICS Sector", "")).strip(),
+                "industry": str(row.get("GICS Sub-Industry", "")).strip(),
+                "index_source": "S&P500",
+            }
+        )
+    return rows
+
+
+def fetch_dow_constituents(timeout: int = 30) -> list[dict[str, Any]]:
+    tables = fetch_wikipedia_table(DOW_COMPANIES_URL, timeout=timeout)
+    table = next((item for item in tables if {"Company", "Symbol"}.issubset(set(map(str, item.columns)))), None)
+    if table is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    for _, row in table.iterrows():
+        rows.append(
+            {
+                "symbol": str(row.get("Symbol", "")).strip(),
+                "name": str(row.get("Company", "")).strip(),
+                "sector": str(row.get("Sector", "")).strip(),
+                "exchange": str(row.get("Exchange", "")).strip(),
+                "index_source": "DOW",
+            }
+        )
+    return rows
+
+
+def row_to_stock(row: dict[str, Any], fallback: dict[str, Any] | None = None) -> StockInfo | None:
+    fallback = fallback or {}
+    symbol = str(_pick(row, "symbol", default=_pick(fallback, "symbol"))).strip()
+    name = str(_pick(row, "name", "securityName", default=_pick(fallback, "name", "securityName"))).strip()
+    if not symbol or not _looks_like_common_equity(symbol, name):
+        return None
+
+    market_cap = parse_market_cap(_pick(row, "marketCap", "marketcap", default=_pick(fallback, "marketCap", "marketcap")))
+    return StockInfo(
+        symbol=symbol,
+        yahoo_symbol=yahoo_symbol(symbol),
+        name=name,
+        market_cap=market_cap or 0.0,
+        country=str(_pick(row, "country", default=_pick(fallback, "country"))).strip(),
+        sector=str(_pick(row, "sector", default=_pick(fallback, "sector"))).strip(),
+        industry=str(_pick(row, "industry", default=_pick(fallback, "industry"))).strip(),
+        exchange=str(_pick(row, "exchange", default=_pick(fallback, "exchange", default=""))).strip() or "NASDAQ",
+    )
 
 
 def build_universe(
@@ -146,38 +286,53 @@ def build_universe(
     exclude_countries: list[str] | None = None,
     china_name_keywords: list[str] | None = None,
     timeout: int = 30,
+    sources: list[str] | tuple[str, ...] | str | None = None,
+    screener_exchanges: list[str] | tuple[str, ...] | None = None,
 ) -> list[StockInfo]:
-    exclude_countries = exclude_countries or ["China", "Hong Kong", "Macau"]
-    china_name_keywords = china_name_keywords or ["China", "Chinese", "Beijing", "Shanghai", "Shenzhen"]
+    if exclude_countries is None:
+        exclude_countries = ["China", "Hong Kong", "Macau"]
+    if china_name_keywords is None:
+        china_name_keywords = ["China", "Chinese", "Beijing", "Shanghai", "Shenzhen"]
+    sources = normalize_universe_sources(sources)
 
-    rows = fetch_nasdaq_screener(timeout=timeout)
+    screener_rows = fetch_screener_rows(screener_exchanges or ["NASDAQ", "NYSE", "AMEX"], timeout=timeout)
+    screener_by_symbol = {str(_pick(row, "symbol")).strip().upper(): row for row in screener_rows}
+    selected_rows: dict[str, dict[str, Any]] = {}
+
+    if "nasdaq" in sources:
+        for row in screener_rows:
+            exchange = str(_pick(row, "exchange")).strip().upper()
+            if exchange == "NASDAQ":
+                symbol = str(_pick(row, "symbol")).strip().upper()
+                if symbol:
+                    selected_rows[symbol] = row
+
+    if "sp500" in sources:
+        for row in fetch_sp500_constituents(timeout=timeout):
+            symbol = str(_pick(row, "symbol")).strip().upper()
+            if symbol:
+                selected_rows[symbol] = {**row, **screener_by_symbol.get(symbol, {})}
+
+    if "dow" in sources:
+        for row in fetch_dow_constituents(timeout=timeout):
+            symbol = str(_pick(row, "symbol")).strip().upper()
+            if symbol:
+                selected_rows[symbol] = {**row, **screener_by_symbol.get(symbol, {})}
+
     universe: list[StockInfo] = []
-
-    for row in rows:
-        symbol = str(_pick(row, "symbol")).strip()
-        name = str(_pick(row, "name", "securityName")).strip()
-        market_cap = parse_market_cap(_pick(row, "marketCap", "marketcap"))
-
-        if market_cap is None or market_cap < min_market_cap:
+    for symbol, row in selected_rows.items():
+        fallback = screener_by_symbol.get(symbol, {})
+        stock = row_to_stock(row, fallback=fallback)
+        if stock is None:
             continue
-        if not _looks_like_common_equity(symbol, name):
+        if stock.market_cap < min_market_cap:
             continue
-
-        stock = StockInfo(
-            symbol=symbol,
-            yahoo_symbol=yahoo_symbol(symbol),
-            name=name,
-            market_cap=market_cap,
-            country=str(_pick(row, "country")).strip(),
-            sector=str(_pick(row, "sector")).strip(),
-            industry=str(_pick(row, "industry")).strip(),
-        )
         if is_china_related(stock, exclude_countries, china_name_keywords):
             continue
         universe.append(stock)
 
-    universe.sort(key=lambda item: item.market_cap, reverse=True)
-    if max_symbols:
+    universe.sort(key=lambda item: (item.market_cap, item.symbol), reverse=True)
+    if max_symbols and max_symbols > 0:
         universe = universe[:max_symbols]
     return universe
 
@@ -213,8 +368,7 @@ def fetch_nasdaq_ohlcv(symbol: str, period: str = "2y", timeout: int = 30) -> pd
         **NASDAQ_HEADERS,
         "Referer": f"https://www.nasdaq.com/market-activity/stocks/{clean_symbol.lower()}/historical",
     }
-    response = requests.get(NASDAQ_HISTORY_URL.format(symbol=clean_symbol), params=params, headers=headers, timeout=timeout)
-    response.raise_for_status()
+    response = _nasdaq_get(NASDAQ_HISTORY_URL.format(symbol=clean_symbol), params=params, headers=headers, timeout=timeout)
     rows = response.json().get("data", {}).get("tradesTable", {}).get("rows", [])
     if not rows:
         return pd.DataFrame()
@@ -265,6 +419,113 @@ def _normalize_price_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return normalized
 
 
+def _is_daily_interval(interval: str) -> bool:
+    return str(interval).strip().casefold() in {"1d", "d", "day", "daily"}
+
+
+def _is_four_hour_interval(interval: str) -> bool:
+    return str(interval).strip().casefold() in {"4h", "4hr", "4hour", "4hours"}
+
+
+def _yahoo_download_interval(interval: str) -> str:
+    if _is_four_hour_interval(interval):
+        return "1h"
+    return str(interval).strip() or "1d"
+
+
+def _yahoo_download_period(period: str, interval: str) -> str:
+    if not _is_four_hour_interval(interval):
+        return str(period).strip() or "2y"
+
+    text = str(period).strip().casefold()
+    match = re.fullmatch(r"(\d+)([a-z]+)", text)
+    if not match:
+        return "700d"
+
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if unit in {"d", "day", "days"}:
+        return f"{min(amount, 700)}d"
+    if unit in {"mo", "mon", "month", "months"}:
+        return f"{min(amount * 31, 700)}d"
+    if unit in {"y", "yr", "year", "years"}:
+        return f"{min(amount * 365, 700)}d"
+    return "700d"
+
+
+def _period_seconds(period: str, interval: str) -> int:
+    text = _yahoo_download_period(period, interval).casefold()
+    match = re.fullmatch(r"(\d+)([a-z]+)", text)
+    if not match:
+        return 700 * 86_400 if _is_four_hour_interval(interval) else 2 * 365 * 86_400
+
+    amount = int(match.group(1))
+    unit = match.group(2)
+    if unit.startswith("d"):
+        return amount * 86_400
+    if unit.startswith("mo"):
+        return amount * 31 * 86_400
+    if unit.startswith("y"):
+        return amount * 365 * 86_400
+    return 700 * 86_400
+
+
+def _resample_ohlcv(frame: pd.DataFrame, interval: str) -> pd.DataFrame:
+    clean = _normalize_price_frame(frame)
+    if clean.empty or not _is_four_hour_interval(interval):
+        return clean
+
+    resampled = clean.resample("4h", origin="start_day", offset="9h30min").agg(
+        {
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "Volume": "sum",
+        }
+    )
+    return _normalize_price_frame(resampled)
+
+
+def fetch_yahoo_chart_ohlcv(symbol: str, period: str, interval: str, timeout: int = 30) -> pd.DataFrame:
+    end = int(time.time())
+    start = end - _period_seconds(period, interval)
+    params = {
+        "period1": str(start),
+        "period2": str(end),
+        "interval": _yahoo_download_interval(interval),
+        "events": "history",
+        "includePrePost": "false",
+    }
+    response = requests.get(
+        YAHOO_CHART_URL.format(symbol=symbol),
+        params=params,
+        headers=NASDAQ_HEADERS,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    result = (response.json().get("chart", {}).get("result") or [None])[0]
+    if not result:
+        return pd.DataFrame()
+
+    timestamps = result.get("timestamp") or []
+    quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+    if not timestamps or not quote:
+        return pd.DataFrame()
+
+    frame = pd.DataFrame(
+        {
+            "Open": quote.get("open"),
+            "High": quote.get("high"),
+            "Low": quote.get("low"),
+            "Close": quote.get("close"),
+            "Volume": quote.get("volume"),
+        },
+        index=pd.to_datetime(timestamps, unit="s"),
+    )
+    return _resample_ohlcv(frame, interval)
+
+
 def _extract_symbol_frame(raw: pd.DataFrame, symbol: str, batch_size: int) -> pd.DataFrame:
     if raw.empty:
         return pd.DataFrame()
@@ -296,8 +557,10 @@ def fetch_ohlcv_batch(
 ) -> dict[str, pd.DataFrame]:
     histories: dict[str, pd.DataFrame] = {}
     clean_symbols = [symbol for symbol in symbols if symbol]
+    effective_provider = provider.casefold()
+    use_nasdaq_daily = effective_provider == "nasdaq" and _is_daily_interval(interval)
 
-    if provider.casefold() == "nasdaq":
+    if use_nasdaq_daily:
         if workers > 1:
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = {
@@ -325,14 +588,57 @@ def fetch_ohlcv_batch(
                 time.sleep(pause_seconds)
         return histories
 
+    if _is_four_hour_interval(interval):
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {
+                    executor.submit(fetch_yahoo_chart_ohlcv, symbol, period, interval, timeout): symbol
+                    for symbol in clean_symbols
+                }
+                for future in as_completed(futures):
+                    symbol = futures[future]
+                    try:
+                        frame = future.result()
+                        if not frame.empty:
+                            histories[symbol] = frame
+                    except Exception:
+                        pass
+            return histories
+
+        for index, symbol in enumerate(clean_symbols, start=1):
+            try:
+                frame = fetch_yahoo_chart_ohlcv(symbol, period=period, interval=interval, timeout=timeout)
+                if not frame.empty:
+                    histories[symbol] = frame
+            except Exception:
+                pass
+            if pause_seconds and index < len(clean_symbols):
+                time.sleep(pause_seconds)
+        return histories
+
     for batch in chunks(clean_symbols, max(1, batch_size)):
-        raw = _download_with_retries(batch, period, interval, retries, pause_seconds)
+        raw = _download_with_retries(
+            batch,
+            _yahoo_download_period(period, interval),
+            _yahoo_download_interval(interval),
+            retries,
+            pause_seconds,
+        )
 
         for symbol in batch:
             frame = _extract_symbol_frame(raw, symbol, len(batch))
             if not frame.empty:
-                histories[symbol] = frame
+                histories[symbol] = _resample_ohlcv(frame, interval)
             else:
+                try:
+                    yahoo_frame = fetch_yahoo_chart_ohlcv(symbol, period=period, interval=interval, timeout=timeout)
+                    if not yahoo_frame.empty:
+                        histories[symbol] = yahoo_frame
+                        continue
+                except Exception:
+                    pass
+                if not _is_daily_interval(interval):
+                    continue
                 try:
                     fallback = fetch_nasdaq_ohlcv(symbol, period=period, timeout=timeout)
                     if not fallback.empty:

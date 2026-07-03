@@ -216,6 +216,8 @@ public final class KLineChartView extends View {
             drawShoulders(canvas, visible, left, top, right, bottom, range, color);
         } else if (signal.pattern.contains("2B")) {
             drawTwoB(canvas, visible, left, top, right, bottom, range, color);
+        } else if (signal.details.containsKey("streak_start")) {
+            drawShadowStreak(canvas, visible, left, top, right, bottom, range, color);
         }
     }
 
@@ -316,6 +318,22 @@ public final class KLineChartView extends View {
 
         drawDateMarker(canvas, visible, breakDate, "破", left, top, right, bottom, range, color);
         drawDateMarker(canvas, visible, reentryDate, "回", left, top, right, bottom, range, color);
+    }
+
+    private void drawShadowStreak(
+            Canvas canvas,
+            List<Models.Bar> visible,
+            float left,
+            float top,
+            float right,
+            float bottom,
+            Range range,
+            int color
+    ) {
+        LocalDate streakStart = date("streak_start");
+        LocalDate streakEnd = date("streak_end");
+        drawDateMarker(canvas, visible, streakStart, "起", left, top, right, bottom, range, color);
+        drawDateMarker(canvas, visible, streakEnd, signal.bullish() ? "下影" : "上影", left, top, right, bottom, range, color);
     }
 
     private void drawDateMarker(

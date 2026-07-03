@@ -4,7 +4,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="NASDAQ K线扫描"
+        android:label="美股K线扫描"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <activity

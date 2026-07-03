@@ -7,6 +7,8 @@ from typing import Any, Iterable
 import pandas as pd
 
 from .patterns import (
+    PATTERN_FOUR_LOWER_SHADOW,
+    PATTERN_FOUR_UPPER_SHADOW,
     PATTERN_HEAD_SHOULDERS_BOTTOM,
     PATTERN_HEAD_SHOULDERS_TOP,
     PATTERN_TWO_B_BOTTOM,
@@ -26,13 +28,21 @@ GRID = "#e7ebf1"
 TEXT = "#2f3a4a"
 
 
-def _date_key(value: object) -> str | None:
+def _is_intraday_index(index: pd.Index) -> bool:
+    timestamps = pd.to_datetime(index)
+    return bool((timestamps.time != pd.Timestamp("00:00").time()).any())
+
+
+def _time_key(value: object, intraday: bool) -> str | int | None:
     if value is None:
         return None
     try:
-        return pd.to_datetime(value).date().isoformat()
+        timestamp = pd.to_datetime(value)
     except Exception:
         return None
+    if intraday:
+        return int(timestamp.timestamp())
+    return timestamp.date().isoformat()
 
 
 def _number(value: object) -> float | None:
@@ -62,13 +72,16 @@ def _visible_frame(frame: pd.DataFrame, days: int) -> pd.DataFrame:
     return clean.tail(days)
 
 
-def _market_data(chart_frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+def _market_data(chart_frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool]:
     candles: list[dict[str, Any]] = []
     volume: list[dict[str, Any]] = []
     ma200: list[dict[str, Any]] = []
+    intraday = _is_intraday_index(chart_frame.index)
 
     for date, row in chart_frame.iterrows():
-        time_key = pd.to_datetime(date).date().isoformat()
+        time_key = _time_key(date, intraday)
+        if time_key is None:
+            continue
         open_price = float(row["Open"])
         high_price = float(row["High"])
         low_price = float(row["Low"])
@@ -97,13 +110,13 @@ def _market_data(chart_frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[
         if ma_value is not None:
             ma200.append({"time": time_key, "value": ma_value})
 
-    return candles, volume, ma200
+    return candles, volume, ma200, intraday
 
 
 def _add_marker(
     markers: list[dict[str, Any]],
-    visible_times: set[str],
-    time_key: str | None,
+    visible_times: set[str | int],
+    time_key: str | int | None,
     position: str,
     color: str,
     shape: str,
@@ -122,7 +135,7 @@ def _add_marker(
     )
 
 
-def _signal_markers(signals: Iterable[PatternSignal], visible_times: set[str]) -> list[dict[str, Any]]:
+def _signal_markers(signals: Iterable[PatternSignal], visible_times: set[str | int], intraday: bool) -> list[dict[str, Any]]:
     markers: list[dict[str, Any]] = []
 
     for signal in signals:
@@ -134,26 +147,36 @@ def _signal_markers(signals: Iterable[PatternSignal], visible_times: set[str]) -
             shape = "arrowUp" if bullish else "arrowDown"
             break_text = "跌破" if bullish else "突破"
 
-            _add_marker(markers, visible_times, _date_key(details.get("break_date")), position, color, shape, break_text)
-            _add_marker(markers, visible_times, _date_key(details.get("reentry_date")), position, color, "circle", "拉回")
+            _add_marker(markers, visible_times, _time_key(details.get("break_date"), intraday), position, color, shape, break_text)
+            _add_marker(markers, visible_times, _time_key(details.get("reentry_date"), intraday), position, color, "circle", "拉回")
             continue
 
         if signal.pattern in {PATTERN_HEAD_SHOULDERS_BOTTOM, PATTERN_HEAD_SHOULDERS_TOP}:
             bullish = signal.direction == "bullish"
             color = PURPLE if bullish else DOWN_COLOR
             position = "belowBar" if bullish else "aboveBar"
-            _add_marker(markers, visible_times, _date_key(details.get("left_shoulder_date")), position, color, "circle", "左肩")
-            _add_marker(markers, visible_times, _date_key(details.get("head_date")), position, color, "circle", "头部")
-            _add_marker(markers, visible_times, _date_key(details.get("right_shoulder_date")), position, color, "circle", "右肩")
+            _add_marker(markers, visible_times, _time_key(details.get("left_shoulder_date"), intraday), position, color, "circle", "左肩")
+            _add_marker(markers, visible_times, _time_key(details.get("head_date"), intraday), position, color, "circle", "头部")
+            _add_marker(markers, visible_times, _time_key(details.get("right_shoulder_date"), intraday), position, color, "circle", "右肩")
+            continue
+
+        if signal.pattern in {PATTERN_FOUR_LOWER_SHADOW, PATTERN_FOUR_UPPER_SHADOW}:
+            bullish = signal.direction == "bullish"
+            color = UP_COLOR if bullish else DOWN_COLOR
+            position = "belowBar" if bullish else "aboveBar"
+            shape = "arrowUp" if bullish else "arrowDown"
+            end_text = "下影" if bullish else "上影"
+            _add_marker(markers, visible_times, _time_key(details.get("streak_start"), intraday), position, color, "circle", "起")
+            _add_marker(markers, visible_times, _time_key(details.get("streak_end"), intraday), position, color, shape, end_text)
 
     return sorted(markers, key=lambda item: item["time"])
 
 
 def _line_segment(
     lines: list[dict[str, Any]],
-    visible_times: set[str],
-    start: str | None,
-    end: str | None,
+    visible_times: set[str | int],
+    start: str | int | None,
+    end: str | int | None,
     value: float | None,
     color: str,
     title: str,
@@ -171,31 +194,31 @@ def _line_segment(
     )
 
 
-def _signal_lines(signals: Iterable[PatternSignal], visible_times: set[str], latest_time: str) -> list[dict[str, Any]]:
+def _signal_lines(signals: Iterable[PatternSignal], visible_times: set[str | int], latest_time: str | int, intraday: bool) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
 
     for signal in signals:
         details = signal.details
         if signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
             color = UP_COLOR if signal.direction == "bullish" else DOWN_COLOR
-            start = _date_key(details.get("box_start"))
-            end = _date_key(details.get("reentry_date") or details.get("box_end"))
+            start = _time_key(details.get("box_start"), intraday)
+            end = _time_key(details.get("reentry_date") or details.get("box_end"), intraday)
             _line_segment(lines, visible_times, start, end, _number(details.get("box_high")), color, "2B箱顶")
             _line_segment(lines, visible_times, start, end, _number(details.get("box_low")), color, "2B箱底")
             continue
 
         if signal.pattern in {PATTERN_HEAD_SHOULDERS_BOTTOM, PATTERN_HEAD_SHOULDERS_TOP}:
             color = PURPLE if signal.direction == "bullish" else DOWN_COLOR
-            start = _date_key(details.get("left_shoulder_date"))
+            start = _time_key(details.get("left_shoulder_date"), intraday)
             _line_segment(lines, visible_times, start, latest_time, _number(details.get("neckline")), color, "颈线")
 
     return lines
 
 
-def _subtitle(signals: Iterable[PatternSignal]) -> str:
+def _subtitle(signals: Iterable[PatternSignal], timeframe_label: str) -> str:
     first = next(iter(signals), None)
     if first is None:
-        return "日线K线"
+        return f"{timeframe_label}K线"
     return f"{first.pattern} | {first.status} | 评分 {first.score:.1f}"
 
 
@@ -212,21 +235,23 @@ def make_tradingview_chart_html(
         return "<div style='height:360px;display:flex;align-items:center;justify-content:center;color:#667085;'>没有可用K线数据。</div>"
 
     signal_list = list(signals or [])
-    candles, volume, ma200 = _market_data(chart_frame)
+    candles, volume, ma200, intraday = _market_data(chart_frame)
     visible_times = {item["time"] for item in candles}
     latest_time = candles[-1]["time"]
     payload = {
         "candles": candles,
         "volume": volume,
         "ma200": ma200,
-        "markers": _signal_markers(signal_list, visible_times),
-        "lines": _signal_lines(signal_list, visible_times, latest_time),
+        "markers": _signal_markers(signal_list, visible_times, intraday),
+        "lines": _signal_lines(signal_list, visible_times, latest_time, intraday),
         "meta": {
             "height": max(360, int(height)),
+            "intraday": intraday,
         },
     }
-    title = f"{symbol} 日线K线" if not company_name else f"{symbol} - {company_name}"
-    subtitle = _subtitle(signal_list)
+    timeframe_label = "4小时" if intraday else "日线"
+    title = f"{symbol} {timeframe_label}K线" if not company_name else f"{symbol} - {company_name}"
+    subtitle = _subtitle(signal_list, timeframe_label)
     data_json = _json_payload(payload)
     chart_height = max(360, int(height))
 
@@ -372,7 +397,7 @@ def make_tradingview_chart_html(
           borderVisible: false,
           rightOffset: 6,
           barSpacing: 7,
-          timeVisible: false,
+          timeVisible: payload.meta.intraday,
           secondsVisible: false,
         }},
         crosshair: {{

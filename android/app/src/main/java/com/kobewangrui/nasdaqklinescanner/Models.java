@@ -18,14 +18,24 @@ final class Models {
         final String country;
         final String sector;
         final String industry;
+        final String exchange;
 
-        StockInfo(String symbol, String name, double marketCap, String country, String sector, String industry) {
+        StockInfo(
+                String symbol,
+                String name,
+                double marketCap,
+                String country,
+                String sector,
+                String industry,
+                String exchange
+        ) {
             this.symbol = symbol;
             this.name = name;
             this.marketCap = marketCap;
             this.country = country;
             this.sector = sector;
             this.industry = industry;
+            this.exchange = exchange == null || exchange.trim().isEmpty() ? "NASDAQ" : exchange.trim().toUpperCase();
         }
 
         double marketCapBillion() {
