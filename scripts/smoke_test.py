@@ -9,11 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scanner.charts import make_tradingview_chart_html
 from scanner.patterns import (
+    PATTERN_BOTTOM_FRACTAL,
     PATTERN_FOUR_LOWER_SHADOW,
     PATTERN_FOUR_UPPER_SHADOW,
     PATTERN_HEAD_SHOULDERS_TOP,
     PATTERN_TWO_B_BOTTOM,
     PATTERN_TWO_B_TOP,
+    PATTERN_TOP_FRACTAL,
     scan_patterns,
 )
 
@@ -234,6 +236,74 @@ def test_head_shoulders_top() -> None:
     assert any(signal.pattern == PATTERN_HEAD_SHOULDERS_TOP for signal in signals), [signal.pattern for signal in signals]
 
 
+def test_top_fractal_uses_only_high_and_low() -> None:
+    frame = make_frame([100, 100, 100, 100, 100])
+    frame.loc[frame.index[-3:], ["High", "Low"]] = [
+        [110.0, 95.0],
+        [115.0, 101.0],
+        [112.0, 97.0],
+    ]
+    frame.loc[frame.index[-3:], ["Open", "Close"]] = np.nan
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1},
+        enabled_patterns={PATTERN_TOP_FRACTAL},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_TOP_FRACTAL), None)
+    assert signal is not None, [item.pattern for item in signals]
+    assert signal.details["fractal_date"] == frame.index[-2]
+    assert signal.detected_at == frame.index[-1]
+
+
+def test_bottom_fractal_ignores_candle_colours() -> None:
+    frame = make_frame([100, 100, 100, 100, 100])
+    frame.loc[frame.index[-3:], ["High", "Low"]] = [
+        [115.0, 95.0],
+        [110.0, 90.0],
+        [114.0, 93.0],
+    ]
+    frame.loc[frame.index[-3:], ["Open", "Close"]] = [
+        [114.0, 96.0],
+        [91.0, 109.0],
+        [113.0, 94.0],
+    ]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1},
+        enabled_patterns={PATTERN_BOTTOM_FRACTAL},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_BOTTOM_FRACTAL), None)
+    assert signal is not None, [item.pattern for item in signals]
+    assert signal.details["middle_high"] == 110.0
+    assert signal.details["middle_low"] == 90.0
+
+
+def test_fractal_requires_strict_high_and_low_ordering() -> None:
+    top_frame = make_frame([100, 100, 100])
+    top_frame.loc[:, ["High", "Low"]] = [[110.0, 95.0], [115.0, 101.0], [115.0, 97.0]]
+    bottom_frame = make_frame([100, 100, 100])
+    bottom_frame.loc[:, ["High", "Low"]] = [[115.0, 90.0], [110.0, 90.0], [114.0, 93.0]]
+
+    top_signals = scan_patterns(
+        top_frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1},
+        enabled_patterns={PATTERN_TOP_FRACTAL},
+    )
+    bottom_signals = scan_patterns(
+        bottom_frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1},
+        enabled_patterns={PATTERN_BOTTOM_FRACTAL},
+    )
+    assert not top_signals
+    assert not bottom_signals
+
+
 def test_four_lower_shadow_streak() -> None:
     frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
     for idx in frame.index[-4:]:
@@ -314,6 +384,9 @@ if __name__ == "__main__":
     test_two_b_bottom_rejects_non_bullish_reentry()
     test_two_b_top_gap_open_reentry()
     test_head_shoulders_top()
+    test_top_fractal_uses_only_high_and_low()
+    test_bottom_fractal_ignores_candle_colours()
+    test_fractal_requires_strict_high_and_low_ordering()
     test_four_lower_shadow_streak()
     test_four_lower_shadow_streak_allows_one_miss()
     test_four_upper_shadow_streak()

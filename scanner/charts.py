@@ -7,12 +7,14 @@ from typing import Any, Iterable
 import pandas as pd
 
 from .patterns import (
+    PATTERN_BOTTOM_FRACTAL,
     PATTERN_FOUR_LOWER_SHADOW,
     PATTERN_FOUR_UPPER_SHADOW,
     PATTERN_HEAD_SHOULDERS_BOTTOM,
     PATTERN_HEAD_SHOULDERS_TOP,
     PATTERN_TWO_B_BOTTOM,
     PATTERN_TWO_B_TOP,
+    PATTERN_TOP_FRACTAL,
     PatternSignal,
 )
 
@@ -140,6 +142,23 @@ def _signal_markers(signals: Iterable[PatternSignal], visible_times: set[str | i
 
     for signal in signals:
         details = signal.details
+        if signal.pattern in {PATTERN_TOP_FRACTAL, PATTERN_BOTTOM_FRACTAL}:
+            bullish = signal.direction == "bullish"
+            color = UP_COLOR if bullish else DOWN_COLOR
+            position = "belowBar" if bullish else "aboveBar"
+            shape = "arrowUp" if bullish else "arrowDown"
+            text = "底分型" if bullish else "顶分型"
+            _add_marker(
+                markers,
+                visible_times,
+                _time_key(details.get("fractal_date"), intraday),
+                position,
+                color,
+                shape,
+                text,
+            )
+            continue
+
         if signal.pattern in {PATTERN_TWO_B_BOTTOM, PATTERN_TWO_B_TOP}:
             bullish = signal.direction == "bullish"
             color = UP_COLOR if bullish else DOWN_COLOR

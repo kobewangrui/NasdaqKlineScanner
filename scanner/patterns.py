@@ -14,9 +14,13 @@ PATTERN_TWO_B_BOTTOM_LEGACY = "2B底部假跌破"
 PATTERN_TWO_B_TOP = "2B顶部假突破"
 PATTERN_FOUR_LOWER_SHADOW = "连续4日下影线>50%"
 PATTERN_FOUR_UPPER_SHADOW = "连续4日上影线>50%"
+PATTERN_TOP_FRACTAL = "顶分型"
+PATTERN_BOTTOM_FRACTAL = "底分型"
 PATTERN_FIVE_LOWER_SHADOW_LEGACY = "连续5日下影线>50%"
 PATTERN_FIVE_UPPER_SHADOW_LEGACY = "连续5日上影线>50%"
 PATTERN_OPTIONS = [
+    PATTERN_TOP_FRACTAL,
+    PATTERN_BOTTOM_FRACTAL,
     PATTERN_HEAD_SHOULDERS_BOTTOM,
     PATTERN_HEAD_SHOULDERS_TOP,
     PATTERN_TWO_B_BOTTOM,
@@ -756,6 +760,76 @@ def detect_shadow_streak(
     return best
 
 
+def detect_fractal(
+    frame: pd.DataFrame,
+    symbol: str,
+    params: dict[str, Any],
+    pattern: str,
+) -> PatternSignal | None:
+    """Detect a Chan top/bottom fractal using only each bar's absolute High and Low."""
+    recent = frame.dropna(subset=["High", "Low"]).copy()
+    lookback_bars = _lookback_bars(params)
+    if lookback_bars:
+        recent = recent.tail(lookback_bars)
+    if len(recent) < 3:
+        return None
+
+    highs = recent["High"].to_numpy(dtype=float)
+    lows = recent["Low"].to_numpy(dtype=float)
+    dates = pd.to_datetime(recent.index)
+    first_end = max(2, len(recent) - _confirm_bars(params))
+    is_top = pattern == PATTERN_TOP_FRACTAL
+
+    # Return the most recently confirmed match. Open, Close and candle colour
+    # are intentionally never read by this detector.
+    for right_idx in range(len(recent) - 1, first_end - 1, -1):
+        left_idx = right_idx - 2
+        middle_idx = right_idx - 1
+        left_high, middle_high, right_high = highs[left_idx : right_idx + 1]
+        left_low, middle_low, right_low = lows[left_idx : right_idx + 1]
+
+        if is_top:
+            matched = (
+                middle_high > left_high
+                and middle_high > right_high
+                and middle_low > left_low
+                and middle_low > right_low
+            )
+        else:
+            matched = (
+                middle_high < left_high
+                and middle_high < right_high
+                and middle_low < left_low
+                and middle_low < right_low
+            )
+        if not matched:
+            continue
+
+        direction = "bearish" if is_top else "bullish"
+        fractal_name = "顶" if is_top else "底"
+        return PatternSignal(
+            symbol=symbol,
+            pattern=pattern,
+            direction=direction,
+            status=f"三根K线高低点{fractal_name}分型已确认",
+            score=75.0,
+            detected_at=pd.to_datetime(dates[right_idx]),
+            details={
+                "left_date": pd.to_datetime(dates[left_idx]),
+                "fractal_date": pd.to_datetime(dates[middle_idx]),
+                "confirmation_date": pd.to_datetime(dates[right_idx]),
+                "left_high": float(left_high),
+                "left_low": float(left_low),
+                "middle_high": float(middle_high),
+                "middle_low": float(middle_low),
+                "right_high": float(right_high),
+                "right_low": float(right_low),
+            },
+        )
+
+    return None
+
+
 def scan_patterns(
     frame: pd.DataFrame,
     symbol: str,
@@ -764,7 +838,20 @@ def scan_patterns(
 ) -> list[PatternSignal]:
     enabled_patterns = normalize_enabled_patterns(enabled_patterns)
     signals: list[PatternSignal] = []
-    latest_bar_date = pd.to_datetime(frame.dropna(subset=["Open", "High", "Low", "Close"]).index[-1])
+    high_low_bars = frame.dropna(subset=["High", "Low"])
+    if high_low_bars.empty:
+        return signals
+    latest_bar_date = pd.to_datetime(high_low_bars.index[-1])
+
+    if PATTERN_TOP_FRACTAL in enabled_patterns:
+        signal = detect_fractal(frame, symbol, params, PATTERN_TOP_FRACTAL)
+        if signal is not None:
+            signals.append(signal)
+
+    if PATTERN_BOTTOM_FRACTAL in enabled_patterns:
+        signal = detect_fractal(frame, symbol, params, PATTERN_BOTTOM_FRACTAL)
+        if signal is not None:
+            signals.append(signal)
 
     if PATTERN_HEAD_SHOULDERS_BOTTOM in enabled_patterns:
         signal = detect_inverse_head_shoulders(frame, symbol, params)
