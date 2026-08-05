@@ -235,11 +235,27 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 format="%.2f",
             )
             config["patterns"]["shadow_streak"]["level_tolerance_pct"] = st.number_input(
-                "支撑/压力位对齐容差(占价格比例)",
+                "实体低/高点对齐容差(占价格比例)",
                 min_value=0.001,
                 max_value=0.100,
                 value=float(deep_get(config, "patterns.shadow_streak.level_tolerance_pct", 0.015)),
                 step=0.001,
+                format="%.3f",
+            )
+            config["patterns"]["shadow_streak"]["shadow_dominance_ratio"] = st.number_input(
+                "下影须大于上影倍数(下影>上影×)",
+                min_value=1.00,
+                max_value=5.00,
+                value=float(deep_get(config, "patterns.shadow_streak.shadow_dominance_ratio", 1.0)),
+                step=0.10,
+                format="%.2f",
+            )
+            config["patterns"]["shadow_streak"]["sideways_tolerance_pct"] = st.number_input(
+                "横向盘整容差(实体中枢波动占价格比例)",
+                min_value=0.005,
+                max_value=0.100,
+                value=float(deep_get(config, "patterns.shadow_streak.sideways_tolerance_pct", 0.02)),
+                step=0.005,
                 format="%.3f",
             )
 

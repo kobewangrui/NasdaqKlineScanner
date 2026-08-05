@@ -322,7 +322,8 @@ def test_four_lower_shadow_streak() -> None:
 
 def test_four_lower_shadow_streak_rejects_one_miss() -> None:
     # Spec default: every bar must be a long-shadow bar. One short-shadow bar
-    # in the window breaks the whole formation.
+    # in the most-recent window breaks the whole formation. confirm_days=1 pins
+    # the check to exactly the last four bars.
     frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
     for idx in frame.index[-4:]:
         frame.loc[idx, ["Open", "High", "Low", "Close"]] = [100.0, 101.5, 97.0, 101.0]
@@ -332,48 +333,61 @@ def test_four_lower_shadow_streak_rejects_one_miss() -> None:
     signals = scan_patterns(
         frame,
         "TEST",
-        {"lookback_days": 60, "confirm_days": 3, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5}},
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5}},
         enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
     )
     signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
     assert signal is None, signal.details if signal else None
 
 
-def test_lower_shadow_streak_requires_aligned_lows() -> None:
-    # All four bars are long-shadow bars, but their lows step down far beyond
-    # the tolerance band -> not a single support line -> no signal.
+def test_lower_shadow_streak_requires_aligned_body_lows() -> None:
+    # All four bars are long-shadow bars, but their BODY lows = min(open, close)
+    # step down far beyond the tolerance band -> not a single support line ->
+    # no signal. Shadow tips (Low) are irrelevant to alignment now.
     frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
-    stepped_lows = [97.0, 95.0, 93.0, 91.0]
-    for offset, low in zip(range(-4, 0), stepped_lows):
-        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = [100.0, 101.5, low, 101.0]
+    # open steps down 100 -> 94 (body low spread ~6%); each bar close = open + 1
+    # (aligned tops would not matter), low = open - 3 (long lower shadow).
+    opens = [100.0, 98.0, 96.0, 94.0]
+    for offset, open_px in zip(range(-4, 0), opens):
+        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = [open_px, open_px + 1.5, open_px - 3.0, open_px + 1.0]
 
     signals = scan_patterns(
         frame,
         "TEST",
-        {"lookback_days": 60, "confirm_days": 3, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.015}},
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.015}},
         enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
     )
     signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
     assert signal is None, signal.details if signal else None
 
 
-def test_lower_shadow_streak_accepts_lows_within_tolerance() -> None:
-    # Four long-shadow bars whose lows are not identical but sit within the
-    # tolerance band -> counts as one aligned support line -> signal fires.
+def test_lower_shadow_streak_accepts_body_lows_within_tolerance() -> None:
+    # Four long-shadow bars whose BODY lows = min(open, close) are not identical
+    # but sit within the tolerance band -> one aligned support line -> signal
+    # fires, regardless of candle colour and regardless of shadow-tip spread.
     frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
-    close_lows = [99.40, 99.42, 99.38, 99.44]  # spread ~0.06 (~0.06% of price)
-    for offset, low in zip(range(-4, 0), close_lows):
-        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = [100.0, 101.0, low, 101.0]
+    # Body lows cluster near 100 (spread ~0.07, ~0.07% of price). Mix colours:
+    # some bars close above open (green), some below (red).
+    bars = [
+        # open,   high,   low,    close
+        [100.00, 101.20, 97.00, 100.80],  # green, body low 100.00
+        [100.85, 101.30, 97.20, 100.05],  # red,   body low 100.05
+        [99.98, 101.10, 97.10, 100.60],  # green, body low 99.98
+        [100.90, 101.40, 97.30, 100.02],  # red,   body low 100.02
+    ]
+    for offset, ohlc in zip(range(-4, 0), bars):
+        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = ohlc
 
     signals = scan_patterns(
         frame,
         "TEST",
-        {"lookback_days": 60, "confirm_days": 3, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.015}},
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.015}},
         enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
     )
     signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
     assert signal is not None, [item.pattern for item in signals]
     assert signal.details.get("qualified_shadow_days") == 4, signal.details
+    assert signal.details.get("level_side") == "body_low", signal.details
     assert signal.details.get("level_spread_pct", 1.0) <= 0.015, signal.details
 
 
@@ -413,6 +427,67 @@ def test_lower_shadow_streak_rejects_shadow_below_body() -> None:
     )
     signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
     assert signal is None, signal.details if signal else None
+
+
+def test_lower_shadow_streak_rejects_spinning_tops() -> None:
+    # Each bar: body = 0.4, lower shadow = 2.0, upper shadow = 2.0. The lower
+    # shadow clears 50% of the body and the body lows align, but upper == lower
+    # so it is a spinning top, not a long-lower-leg bar -> must be rejected by
+    # the dominance rule (下影 must be > 上影).
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
+    for idx in frame.index[-4:]:
+        frame.loc[idx, ["Open", "High", "Low", "Close"]] = [100.0, 102.4, 98.0, 100.4]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.015}},
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
+    assert signal is None, signal.details if signal else None
+
+
+def test_lower_shadow_streak_rejects_downtrend() -> None:
+    # Four long-lower-shadow bars, but they step steadily DOWN (a down-move,
+    # not a consolidation). Each bar's body low aligns with its own shadow, but
+    # the body midpoints drift far lower bar-to-bar -> rejected by the sideways
+    # rule. This is the "four long lower shadows mid-downtrend" case.
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
+    opens = [100.0, 97.0, 94.0, 91.0]  # midpoints march down ~3/bar
+    for offset, open_px in zip(range(-4, 0), opens):
+        # small body (open->close +0.4), long lower shadow (2.0), tiny upper (0.1)
+        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = [open_px, open_px + 0.5, open_px - 2.0, open_px + 0.4]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.10, "sideways_tolerance_pct": 0.02}},
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
+    assert signal is None, signal.details if signal else None
+
+
+def test_lower_shadow_streak_accepts_sideways() -> None:
+    # Four long-lower-shadow bars trading sideways: body midpoints all near the
+    # same level (drift and spread within tolerance) -> a genuine consolidation
+    # support -> signal fires.
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
+    opens = [100.0, 100.1, 99.95, 100.05]  # midpoints hug the same level
+    for offset, open_px in zip(range(-4, 0), opens):
+        frame.loc[frame.index[offset], ["Open", "High", "Low", "Close"]] = [open_px, open_px + 0.5, open_px - 2.0, open_px + 0.4]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {"lookback_days": 60, "confirm_days": 1, "shadow_streak": {"days": 4, "min_shadow_pct": 0.5, "level_tolerance_pct": 0.02, "sideways_tolerance_pct": 0.02}},
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
+    assert signal is not None, [item.pattern for item in signals]
+    assert signal.details.get("net_drift_pct", 1.0) <= 0.02, signal.details
+    assert signal.details.get("mid_spread_pct", 1.0) <= 0.02, signal.details
 
 
 def test_four_upper_shadow_streak() -> None:
@@ -466,10 +541,13 @@ if __name__ == "__main__":
     test_fractal_requires_strict_high_and_low_ordering()
     test_four_lower_shadow_streak()
     test_four_lower_shadow_streak_rejects_one_miss()
-    test_lower_shadow_streak_requires_aligned_lows()
-    test_lower_shadow_streak_accepts_lows_within_tolerance()
+    test_lower_shadow_streak_requires_aligned_body_lows()
+    test_lower_shadow_streak_accepts_body_lows_within_tolerance()
     test_lower_shadow_streak_uses_body_not_range()
     test_lower_shadow_streak_rejects_shadow_below_body()
+    test_lower_shadow_streak_rejects_spinning_tops()
+    test_lower_shadow_streak_rejects_downtrend()
+    test_lower_shadow_streak_accepts_sideways()
     test_four_upper_shadow_streak()
     test_tradingview_chart_html()
     print("smoke tests passed")

@@ -685,6 +685,18 @@ def detect_shadow_streak(
     # window's extreme lows (support) / highs (resistance) must sit within this
     # band to count as "踩在同一条水平线上". Modifiable via config.
     level_tolerance_pct = float(settings.get("level_tolerance_pct", 0.015))
+    # The relevant shadow must dominate the opposite one: lower shadow must be
+    # longer than the upper shadow (and vice versa), so a "long lower leg" bar
+    # is not confused with a high-volatility spinning top whose upper and lower
+    # shadows are both long. dominance_ratio is the required multiple (default
+    # 1.0 = strictly longer); raise it for a stronger requirement.
+    dominance_ratio = max(0.0, float(settings.get("shadow_dominance_ratio", 1.0)))
+    # The window must be a sideways consolidation, NOT part of a down/up move:
+    # the bars' body midpoints ((open+close)/2) must all sit within a narrow
+    # horizontal band, and they must not march steadily lower/higher. This is
+    # what rejects "four long lower shadows that happen mid-downtrend". The band
+    # width is a fraction of price, modifiable via config.
+    sideways_tolerance_pct = float(settings.get("sideways_tolerance_pct", 0.02))
     confirm_bars = _confirm_bars(params)
 
     if days < 1 or len(recent) < days:
@@ -713,8 +725,15 @@ def detect_shadow_streak(
     lower_ratios = np.clip(np.nan_to_num(lower_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
     upper_ratios = np.clip(np.nan_to_num(upper_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
 
+    # The tested shadow must dominate the opposite shadow (下影 > 上影, or the
+    # reverse for the upper-shadow pattern).
+    if side == "lower":
+        dominates = lower_shadow > upper_shadow * dominance_ratio
+    else:
+        dominates = upper_shadow > lower_shadow * dominance_ratio
+
     ratios = lower_ratios if side == "lower" else upper_ratios
-    qualified = (ratios > min_shadow_pct) & (ranges > 0)
+    qualified = (ratios > min_shadow_pct) & (ranges > 0) & dominates
     first_end = max(days - 1, len(recent) - confirm_bars)
     best: PatternSignal | None = None
 
@@ -728,17 +747,34 @@ def detect_shadow_streak(
         if qualified_count < required_days:
             continue
 
-        # Support (lower shadows) tests the alignment of the window's LOWS;
-        # resistance (upper shadows) tests the alignment of the window's HIGHS.
-        level_prices = lows[start_idx : end_idx + 1] if side == "lower" else highs[start_idx : end_idx + 1]
+        # Alignment is measured on the BODY edge, not the shadow tip, and
+        # ignores candle colour: support (lower shadows) tests the alignment of
+        # each bar's body low = min(open, close); resistance (upper shadows)
+        # tests the body high = max(open, close).
+        if side == "lower":
+            level_prices = np.minimum(opens[start_idx : end_idx + 1], closes[start_idx : end_idx + 1])
+        else:
+            level_prices = np.maximum(opens[start_idx : end_idx + 1], closes[start_idx : end_idx + 1])
         level_max = float(np.nanmax(level_prices))
         level_min = float(np.nanmin(level_prices))
         level_ref = (level_max + level_min) / 2.0
         level_spread = level_max - level_min
         level_spread_pct = level_spread / level_ref if level_ref else np.inf
-        # The extreme prices must sit within the tolerance band to count as a
+        # The body edges must sit within the tolerance band to count as a
         # single horizontal support/resistance line.
         if level_spread_pct > level_tolerance_pct:
+            continue
+
+        # Sideways / consolidation check: the four bars must trade horizontally,
+        # not step down (or up) as part of a trend. Use the body midpoints.
+        mids = (opens[start_idx : end_idx + 1] + closes[start_idx : end_idx + 1]) / 2.0
+        mid_ref = float(np.nanmean(mids))
+        mid_spread = float(np.nanmax(mids) - np.nanmin(mids))
+        mid_spread_pct = mid_spread / mid_ref if mid_ref else np.inf
+        # Net drift from the first bar to the last, as a fraction of price;
+        # a genuine consolidation drifts little either way.
+        net_drift_pct = abs(float(mids[-1] - mids[0])) / mid_ref if mid_ref else np.inf
+        if mid_spread_pct > sideways_tolerance_pct or net_drift_pct > sideways_tolerance_pct:
             continue
 
         window_ratios = ratios[start_idx : end_idx + 1]
@@ -793,12 +829,16 @@ def detect_shadow_streak(
                 "required_shadow_days": required_days,
                 "allowed_shadow_misses": allowed_misses,
                 "min_shadow_pct": min_shadow_pct,
+                "shadow_dominance_ratio": dominance_ratio,
                 "level_tolerance_pct": level_tolerance_pct,
-                "level_side": "low" if side == "lower" else "high",
+                "level_side": "body_low" if side == "lower" else "body_high",
                 "level_ref_price": level_ref,
                 "level_max_price": level_max,
                 "level_min_price": level_min,
                 "level_spread_pct": level_spread_pct,
+                "sideways_tolerance_pct": sideways_tolerance_pct,
+                "mid_spread_pct": mid_spread_pct,
+                "net_drift_pct": net_drift_pct,
                 "avg_shadow_pct": avg_ratio,
                 "min_observed_shadow_pct": min_ratio,
                 "max_observed_shadow_pct": max_ratio,
