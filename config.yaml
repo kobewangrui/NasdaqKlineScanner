@@ -60,7 +60,8 @@ patterns:
   shadow_streak:
     days: 4
     min_shadow_pct: 0.50
-    allowed_misses: 1
+    allowed_misses: 0
+    level_tolerance_pct: 0.015
 
 chart:
   days: 300

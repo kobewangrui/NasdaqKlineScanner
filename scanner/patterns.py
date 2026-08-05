@@ -7,6 +7,12 @@ import numpy as np
 import pandas as pd
 
 
+# Upper bound for the shadow/body ratio. Body-relative ratios are unbounded
+# (a tiny body with a long shadow -> huge ratio), so cap to keep scoring and
+# reported metrics finite.
+SHADOW_RATIO_CAP = 10.0
+
+
 PATTERN_HEAD_SHOULDERS_BOTTOM = "头肩底"
 PATTERN_HEAD_SHOULDERS_TOP = "头肩顶"
 PATTERN_TWO_B_BOTTOM = "2B底部假突破"
@@ -671,8 +677,14 @@ def detect_shadow_streak(
     settings = params.get("shadow_streak", {})
     days = _trading_days_to_bars(settings.get("days", 4), params, 4)
     min_shadow_pct = float(settings.get("min_shadow_pct", 0.5))
-    allowed_misses = max(0, int(settings.get("allowed_misses", 1)))
+    # Spec: every bar in the window must be a long-shadow bar (no misses).
+    # allowed_misses is kept configurable but defaults to 0.
+    allowed_misses = max(0, int(settings.get("allowed_misses", 0)))
     required_days = max(1, days - allowed_misses)
+    # Support/resistance alignment tolerance, as a fraction of price: the
+    # window's extreme lows (support) / highs (resistance) must sit within this
+    # band to count as "踩在同一条水平线上". Modifiable via config.
+    level_tolerance_pct = float(settings.get("level_tolerance_pct", 0.015))
     confirm_bars = _confirm_bars(params)
 
     if days < 1 or len(recent) < days:
@@ -684,12 +696,25 @@ def detect_shadow_streak(
     closes = recent["Close"].to_numpy(dtype=float)
     ranges = highs - lows
 
+    # Shadow length measured relative to the candle BODY (实体), matching
+    # "下影线长度 > 50% 实体": a bar qualifies when its shadow exceeds
+    # min_shadow_pct of the body height |close - open|.
+    bodies = np.abs(closes - opens)
+    lower_shadow = np.minimum(opens, closes) - lows
+    upper_shadow = highs - np.maximum(opens, closes)
+
     with np.errstate(divide="ignore", invalid="ignore"):
-        lower_ratios = (np.minimum(opens, closes) - lows) / ranges
-        upper_ratios = (highs - np.maximum(opens, closes)) / ranges
+        lower_ratios = lower_shadow / bodies
+        upper_ratios = upper_shadow / bodies
+
+    # Doji-style bars (body ≈ 0) with a real shadow produce +inf; clip to a
+    # finite cap so scoring/reporting stay sane. Flat bars (0/0 -> nan) and
+    # zero-range bars never qualify.
+    lower_ratios = np.clip(np.nan_to_num(lower_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
+    upper_ratios = np.clip(np.nan_to_num(upper_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
 
     ratios = lower_ratios if side == "lower" else upper_ratios
-    qualified = ratios > min_shadow_pct
+    qualified = (ratios > min_shadow_pct) & (ranges > 0)
     first_end = max(days - 1, len(recent) - confirm_bars)
     best: PatternSignal | None = None
 
@@ -701,6 +726,19 @@ def detect_shadow_streak(
         window_mask = qualified[start_idx : end_idx + 1]
         qualified_count = int(np.count_nonzero(window_mask))
         if qualified_count < required_days:
+            continue
+
+        # Support (lower shadows) tests the alignment of the window's LOWS;
+        # resistance (upper shadows) tests the alignment of the window's HIGHS.
+        level_prices = lows[start_idx : end_idx + 1] if side == "lower" else highs[start_idx : end_idx + 1]
+        level_max = float(np.nanmax(level_prices))
+        level_min = float(np.nanmin(level_prices))
+        level_ref = (level_max + level_min) / 2.0
+        level_spread = level_max - level_min
+        level_spread_pct = level_spread / level_ref if level_ref else np.inf
+        # The extreme prices must sit within the tolerance band to count as a
+        # single horizontal support/resistance line.
+        if level_spread_pct > level_tolerance_pct:
             continue
 
         window_ratios = ratios[start_idx : end_idx + 1]
@@ -717,15 +755,27 @@ def detect_shadow_streak(
         latest_close = float(closes[-1])
         streak_return = (end_close - start_close) / start_close if start_close else np.nan
         recency_bonus = max(0.0, 8.0 - (len(recent) - end_idx - 1) * 2.0)
+        # Body-relative ratios are unbounded, so reward how far the shadows
+        # clear the threshold but cap each contribution so a single doji-like
+        # bar can't dominate the score.
+        avg_excess = min(avg_ratio - min_shadow_pct, 1.0)
+        min_excess = min(min_ratio - min_shadow_pct, 1.0)
+        # Tighter alignment of the support/resistance line -> stronger signal.
+        alignment_bonus = max(0.0, 1.0 - level_spread_pct / level_tolerance_pct) * 15.0 if level_tolerance_pct else 0.0
         score = (
             45.0
-            + (avg_ratio - min_shadow_pct) * 90.0
-            + (min_ratio - min_shadow_pct) * 90.0
+            + avg_excess * 25.0
+            + min_excess * 25.0
             + max(0, qualified_count - required_days) * 4.0
+            + alignment_bonus
             + recency_bonus
         )
         lower = side == "lower"
-        status = f"连续{days}日中{qualified_count}日{'下' if lower else '上'}影线>{min_shadow_pct:.0%}"
+        line_word = "支撑" if lower else "压力"
+        status = (
+            f"连续{days}日{'下' if lower else '上'}影线>实体{min_shadow_pct:.0%}"
+            f"，{line_word}位对齐(±{level_spread_pct:.1%})"
+        )
 
         signal = PatternSignal(
             symbol=symbol,
@@ -743,6 +793,12 @@ def detect_shadow_streak(
                 "required_shadow_days": required_days,
                 "allowed_shadow_misses": allowed_misses,
                 "min_shadow_pct": min_shadow_pct,
+                "level_tolerance_pct": level_tolerance_pct,
+                "level_side": "low" if side == "lower" else "high",
+                "level_ref_price": level_ref,
+                "level_max_price": level_max,
+                "level_min_price": level_min,
+                "level_spread_pct": level_spread_pct,
                 "avg_shadow_pct": avg_ratio,
                 "min_observed_shadow_pct": min_ratio,
                 "max_observed_shadow_pct": max_ratio,

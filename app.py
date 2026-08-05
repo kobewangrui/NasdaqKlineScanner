@@ -224,15 +224,23 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 "影线允许不满足根数",
                 0,
                 max(0, shadow_days - 1),
-                min(int(deep_get(config, "patterns.shadow_streak.allowed_misses", 1)), max(0, shadow_days - 1)),
+                min(int(deep_get(config, "patterns.shadow_streak.allowed_misses", 0)), max(0, shadow_days - 1)),
             )
             config["patterns"]["shadow_streak"]["min_shadow_pct"] = st.number_input(
-                "影线占日振幅比例",
+                "影线占实体比例",
                 min_value=0.10,
-                max_value=0.90,
+                max_value=5.00,
                 value=float(deep_get(config, "patterns.shadow_streak.min_shadow_pct", 0.50)),
                 step=0.05,
                 format="%.2f",
+            )
+            config["patterns"]["shadow_streak"]["level_tolerance_pct"] = st.number_input(
+                "支撑/压力位对齐容差(占价格比例)",
+                min_value=0.001,
+                max_value=0.100,
+                value=float(deep_get(config, "patterns.shadow_streak.level_tolerance_pct", 0.015)),
+                step=0.001,
+                format="%.3f",
             )
 
     config["universe"]["min_market_cap"] = min_market_cap_b * 100_000_000
