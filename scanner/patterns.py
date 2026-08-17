@@ -181,6 +181,17 @@ def _trading_days_to_bars(value: Any, params: dict[str, Any], default: int) -> i
     return max(1, days * _bars_per_trading_day(params))
 
 
+def _configured_bar_count(value: Any) -> int | None:
+    """Return an explicit K-line count, or None when the setting is blank."""
+    if value is None or value == "":
+        return None
+    try:
+        bars = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(1, bars)
+
+
 def normalize_enabled_patterns(enabled_patterns: Any) -> set[str]:
     if enabled_patterns is None:
         return set(DEFAULT_ENABLED_PATTERNS)
@@ -386,12 +397,18 @@ def detect_two_b(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> li
     settings = params.get("two_b", {})
     consolidation_days = _trading_days_to_bars(settings.get("consolidation_days", 8), params, 8)
     max_box_range = float(settings.get("max_box_range_pct", 0.08))
-    break_pct = float(settings.get("break_pct", 0.01))
-    reentry_buffer = float(settings.get("reentry_buffer_pct", 0.002))
+    break_pct = max(0.0, float(settings.get("break_pct", 0.01)))
+    max_break_pct = max(break_pct, float(settings.get("max_break_pct", 0.05)))
+    reentry_buffer = max(0.0, float(settings.get("reentry_buffer_pct", 0.002)))
     require_close_outside = bool(settings.get("require_break_close_outside", False))
     min_body_ratio = float(settings.get("min_body_pct", 0.45))
     min_break_body_ratio = float(settings.get("min_break_body_pct", min_body_ratio))
     min_reentry_body_ratio = float(settings.get("min_reentry_body_pct", min_body_ratio))
+    min_box_position = float(settings.get("min_reentry_box_position", 0.55))
+    max_extension = float(settings.get("max_reentry_extension_pct", 0.04))
+    max_trend_slope = float(settings.get("max_trend_slope_pct", 0.035))
+    max_directional_bars = max(1, int(settings.get("max_directional_bars", 5)))
+    min_contraction = max(0.0, float(settings.get("min_box_contraction", 0.0)))
     confirm_bars = _confirm_bars(params)
     default_reentry_bars = confirm_bars if _bars_per_trading_day(params) > 1 else 1
     max_reentry_bars = max(1, min(confirm_bars, int(settings.get("max_reentry_bars", default_reentry_bars))))
@@ -399,274 +416,184 @@ def detect_two_b(frame: pd.DataFrame, symbol: str, params: dict[str, Any]) -> li
     if len(recent) < consolidation_days + 3:
         return []
 
+    def box_is_quality(box: pd.DataFrame, box_low: float, box_high: float, reference: float) -> bool:
+        if reference <= 0 or box_high <= box_low:
+            return False
+        box_range_pct = (box_high - box_low) / reference
+        if box_range_pct <= 0 or box_range_pct > max_box_range:
+            return False
+        closes = box["Close"].to_numpy(dtype=float)
+        if len(closes) >= 2:
+            slope = abs(float(closes[-1] - closes[0])) / reference
+            if slope > max_trend_slope:
+                return False
+            diffs = np.sign(np.diff(closes))
+            longest = current = 0
+            previous = None
+            for direction in diffs:
+                if direction == 0:
+                    current = 0
+                    previous = None
+                elif direction == previous:
+                    current += 1
+                else:
+                    current = 1
+                previous = direction
+                longest = max(longest, current)
+            if longest > max_directional_bars:
+                return False
+        if min_contraction > 0 and len(box) >= 4:
+            half = len(box) // 2
+            first_range = float(box.iloc[:half]["High"].max() - box.iloc[:half]["Low"].min())
+            second_range = float(box.iloc[half:]["High"].max() - box.iloc[half:]["Low"].min())
+            if first_range <= 0 or second_range > first_range * (1 - min_contraction):
+                return False
+        return True
+
     best_bull: PatternSignal | None = None
     best_bear: PatternSignal | None = None
-    first_break = max(consolidation_days, len(recent) - confirm_bars - 1)
+    first_break = max(consolidation_days, len(recent) - confirm_bars - max_reentry_bars)
 
     for break_idx in range(first_break, len(recent) - 1):
         box = recent.iloc[break_idx - consolidation_days : break_idx]
-        break_bar = recent.iloc[break_idx]
-        reentry_bar = recent.iloc[break_idx + 1]
-
         box_high = float(box["High"].max())
         box_low = float(box["Low"].min())
         reference = float(box["Close"].iloc[-1])
-        if reference <= 0:
+        if not box_is_quality(box, box_low, box_high, reference):
             continue
-        box_range_pct = (box_high - box_low) / reference
-        if box_range_pct <= 0 or box_range_pct > max_box_range:
-            continue
-
+        box_width = max(box_high - box_low, 1e-9)
+        box_range_pct = box_width / reference
+        break_bar = recent.iloc[break_idx]
         break_date = pd.to_datetime(recent.index[break_idx])
-        reentry_date = pd.to_datetime(recent.index[break_idx + 1])
         latest_close = float(recent["Close"].iloc[-1])
         recency_bonus = max(0, 12 - (len(recent) - break_idx) * 0.6)
 
-        break_open = float(break_bar["Open"])
-        break_high = float(break_bar["High"])
-        break_low = float(break_bar["Low"])
-        break_close = float(break_bar["Close"])
-        break_body_ratio = candle_body_ratio(break_open, break_high, break_low, break_close)
-        broke_down = break_low <= box_low * (1 - break_pct)
-        break_is_large_bearish = break_close < break_open and break_body_ratio >= min_break_body_ratio
-        closed_down = break_close < box_low * (1 - reentry_buffer)
-        reentry_open = float(reentry_bar["Open"])
-        reentry_high = float(reentry_bar["High"])
-        reentry_low = float(reentry_bar["Low"])
-        reentry_close = float(reentry_bar["Close"])
-        reentry_body_ratio = candle_body_ratio(reentry_open, reentry_high, reentry_low, reentry_close)
-        reentry_is_large_bullish = reentry_close > reentry_open and reentry_body_ratio >= min_reentry_body_ratio
-        gap_up = reentry_open > break_close * (1 + reentry_buffer)
-        engulfed_break_body = reentry_close >= break_open * (1 + reentry_buffer)
-        reentry_not_far_above = reentry_close <= box_high * 1.04
-        gap_open_not_far_above = reentry_open <= box_high * 1.04
-        returned_to_box_by_close = reentry_close >= box_low * (1 + reentry_buffer) and reentry_not_far_above
-        returned_to_box_by_gap = gap_up and reentry_open >= box_low * (1 + reentry_buffer) and gap_open_not_far_above
-        returned_to_box = returned_to_box_by_close
-        reentered_up = returned_to_box
-        reentry_price = reentry_close
-        reentry_method = "gap_reentry" if gap_up else "close_reentry"
-        if reentry_low < break_low:
-            reentry_method = f"{reentry_method}_new_low"
-        close_condition = closed_down or not require_close_outside
-        if (
-            broke_down
-            and break_is_large_bearish
-            and close_condition
-            and reentry_is_large_bullish
-            and reentered_up
-            and reentry_not_far_above
-        ):
-            break_strength = (box_low - break_low) / box_low
-            reentry_strength = (reentry_price - box_low) / max(box_high - box_low, 1e-9)
-            score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
-            signal = PatternSignal(
-                symbol=symbol,
-                pattern=PATTERN_TWO_B_BOTTOM,
-                direction="bullish",
-                status="大阴跌破后大阳反包回区间",
-                score=clamp(score),
-                detected_at=reentry_date,
-                details={
-                    "box_start": pd.to_datetime(box.index[0]),
-                    "box_end": pd.to_datetime(box.index[-1]),
-                    "box_low": box_low,
-                    "box_high": box_high,
-                    "break_date": break_date,
-                    "break_open": break_open,
-                    "break_high": break_high,
-                    "break_close": break_close,
-                    "break_low": break_low,
-                    "break_body_pct": break_body_ratio,
-                    "reentry_date": reentry_date,
-                    "reentry_open": reentry_open,
-                    "reentry_high": reentry_high,
-                    "reentry_low": reentry_low,
-                    "reentry_close": reentry_close,
-                    "reentry_body_pct": reentry_body_ratio,
-                    "reentry_price": reentry_price,
-                    "reentry_method": reentry_method,
-                    "reentry_delay_bars": 1,
-                    "reentry_gap_up": gap_up,
-                    "reentry_engulfed_break_body": engulfed_break_body,
-                    "reentry_returned_to_box": returned_to_box,
-                    "latest_close": latest_close,
-                },
-            )
-            if best_bull is None or signal.score > best_bull.score:
-                best_bull = signal
-
-        if (
-            max_reentry_bars > 1
-            and broke_down
-            and break_is_large_bearish
-            and close_condition
-        ):
-            last_reentry_idx = min(len(recent) - 1, break_idx + max_reentry_bars)
-            for reentry_idx in range(break_idx + 2, last_reentry_idx + 1):
-                reentry_bar = recent.iloc[reentry_idx]
-                reentry_date = pd.to_datetime(recent.index[reentry_idx])
-                reentry_open = float(reentry_bar["Open"])
-                reentry_high = float(reentry_bar["High"])
-                reentry_low = float(reentry_bar["Low"])
-                reentry_close = float(reentry_bar["Close"])
-                reentry_body_ratio = candle_body_ratio(reentry_open, reentry_high, reentry_low, reentry_close)
-                reentry_is_large_bullish = reentry_close > reentry_open and reentry_body_ratio >= min_reentry_body_ratio
-                gap_up = reentry_open > break_close * (1 + reentry_buffer)
-                engulfed_break_body = reentry_close >= break_open * (1 + reentry_buffer)
-                reentry_not_far_above = reentry_close <= box_high * 1.04
-                gap_open_not_far_above = reentry_open <= box_high * 1.04
-                returned_to_box_by_close = reentry_close >= box_low * (1 + reentry_buffer) and reentry_not_far_above
-                returned_to_box_by_gap = gap_up and reentry_open >= box_low * (1 + reentry_buffer) and gap_open_not_far_above
-                returned_to_box = returned_to_box_by_close
-                reentered_up = returned_to_box
-                reentry_price = reentry_close
-                reentry_method = "gap_reentry" if gap_up else "close_reentry"
-                if reentry_low < break_low:
-                    reentry_method = f"{reentry_method}_new_low"
-                if not (
-                    reentry_is_large_bullish
-                    and reentered_up
-                    and reentry_not_far_above
-                ):
-                    continue
-
-                break_strength = (box_low - break_low) / box_low
-                reentry_strength = (reentry_price - box_low) / max(box_high - box_low, 1e-9)
-                score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
-                signal = PatternSignal(
-                    symbol=symbol,
-                    pattern=PATTERN_TWO_B_BOTTOM,
-                    direction="bullish",
-                    status="大阴跌破后大阳反包回区间",
-                    score=clamp(score),
-                    detected_at=reentry_date,
-                    details={
-                        "box_start": pd.to_datetime(box.index[0]),
-                        "box_end": pd.to_datetime(box.index[-1]),
-                        "box_low": box_low,
-                        "box_high": box_high,
-                        "break_date": break_date,
-                        "break_open": break_open,
-                        "break_high": break_high,
-                        "break_close": break_close,
-                        "break_low": break_low,
-                        "break_body_pct": break_body_ratio,
-                        "reentry_date": reentry_date,
-                        "reentry_open": reentry_open,
-                        "reentry_high": reentry_high,
-                        "reentry_low": reentry_low,
-                        "reentry_close": reentry_close,
-                        "reentry_body_pct": reentry_body_ratio,
-                        "reentry_price": reentry_price,
-                        "reentry_method": reentry_method,
-                        "reentry_delay_bars": reentry_idx - break_idx,
-                        "reentry_gap_up": gap_up,
-                        "reentry_engulfed_break_body": engulfed_break_body,
-                        "reentry_returned_to_box": returned_to_box,
-                        "latest_close": latest_close,
-                    },
-                )
-                if best_bull is None or signal.score > best_bull.score:
-                    best_bull = signal
-                break
-
-        broke_up = break_high >= box_high * (1 + break_pct)
-        closed_up = float(break_bar["Close"]) > box_high * (1 + reentry_buffer)
-        reentry_open = float(reentry_bar["Open"])
-        reentry_close = float(reentry_bar["Close"])
-        reentered_down_by_close = reentry_close <= box_high * (1 - reentry_buffer)
-        reentered_down_by_gap = (
-            reentry_open <= box_high * (1 - reentry_buffer)
-            and reentry_open < float(break_bar["Close"]) * (1 - reentry_buffer)
+        bo, bh, bl, bc = (float(break_bar[c]) for c in ["Open", "High", "Low", "Close"])
+        break_body = candle_body_ratio(bo, bh, bl, bc)
+        down_break = (box_low - bl) / box_low if box_low > 0 else 0.0
+        up_break = (bh - box_high) / box_high if box_high > 0 else 0.0
+        bottom_break_ok = (
+            bl <= box_low * (1 - break_pct)
+            and down_break <= max_break_pct
+            and bc < bo
+            and break_body >= min_break_body_ratio
+            and (bc < box_low * (1 - reentry_buffer) or not require_close_outside)
         )
-        reentered_down = reentered_down_by_close or reentered_down_by_gap
-        reentry_price = reentry_close if reentered_down_by_close else reentry_open
-        reentry_method = "close" if reentered_down_by_close else "gap_open"
-        reentry_not_far_below = reentry_close >= box_low * 0.96 or reentered_down_by_gap
-        if broke_up and (closed_up or not require_close_outside) and reentered_down and reentry_not_far_below:
-            break_strength = (float(break_bar["High"]) - box_high) / box_high
-            reentry_strength = (box_high - reentry_price) / max(box_high - box_low, 1e-9)
-            score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
-            signal = PatternSignal(
+        top_break_ok = (
+            bh >= box_high * (1 + break_pct)
+            and up_break <= max_break_pct
+            and bc > bo
+            and break_body >= min_break_body_ratio
+            and (bc > box_high * (1 + reentry_buffer) or not require_close_outside)
+        )
+
+        def build_signal(direction: str, reentry_idx: int) -> PatternSignal | None:
+            bar = recent.iloc[reentry_idx]
+            date = pd.to_datetime(recent.index[reentry_idx])
+            ro, rh, rl, rc = (float(bar[c]) for c in ["Open", "High", "Low", "Close"])
+            body = candle_body_ratio(ro, rh, rl, rc)
+            is_bottom = direction == "bottom"
+            directional_ok = (rc > ro) if is_bottom else (rc < ro)
+            if not directional_ok or body < min_reentry_body_ratio:
+                return None
+            gap_reentry = (ro > bc * (1 + reentry_buffer)) if is_bottom else (ro < bc * (1 - reentry_buffer))
+            if is_bottom:
+                close_in_box = rc >= box_low * (1 + reentry_buffer) and rc <= box_high * (1 + max_extension)
+                gap_in_box = gap_reentry and ro >= box_low * (1 + reentry_buffer) and ro <= box_high * (1 + max_extension)
+                position = (rc - box_low) / box_width
+                # A gap-open can reclaim the box immediately, but confirmation
+                # still needs to close no lower than the box's reclaim band and
+                # not run materially above it.
+                close_within_extension = rc >= box_low * (1 + reentry_buffer) and rc <= box_high * (1 + max_extension)
+                returned = close_within_extension and (close_in_box or gap_in_box)
+                position_ok = position >= min_box_position
+                method = "gap_reentry" if gap_reentry and gap_in_box else "close_reentry"
+                if rl < bl:
+                    method += "_new_low"
+                price = rc if close_in_box else ro
+                engulfed = rc >= bo * (1 + reentry_buffer)
+                status = "大阴跌破后大阳反包回区间"
+                pattern, signal_direction = PATTERN_TWO_B_BOTTOM, "bullish"
+                break_strength = down_break
+                reentry_strength = position
+            else:
+                close_in_box = rc <= box_high * (1 - reentry_buffer) and rc >= box_low * (1 - max_extension)
+                gap_in_box = gap_reentry and ro <= box_high * (1 - reentry_buffer) and ro >= box_low * (1 - max_extension)
+                position = (rc - box_low) / box_width
+                # Mirror the bottom rule: gap-open recovery is valid only when
+                # the confirming close remains within the lower reclaim band.
+                close_within_extension = rc <= box_high * (1 - reentry_buffer) and rc >= box_low * (1 - max_extension)
+                returned = close_within_extension and (close_in_box or gap_in_box)
+                position_ok = position <= (1 - min_box_position)
+                method = "gap_open" if gap_reentry and gap_in_box else "close"
+                if rh > bh:
+                    method += "_new_high"
+                price = rc if close_in_box else ro
+                engulfed = rc <= bo * (1 - reentry_buffer)
+                status = "大阳突破后大阴反包回区间"
+                pattern, signal_direction = PATTERN_TWO_B_TOP, "bearish"
+                break_strength = up_break
+                reentry_strength = 1 - position
+            if not returned or not position_ok:
+                return None
+            score = 52 + (max_box_range - box_range_pct) * 160 + break_strength * 420 + reentry_strength * 18 + recency_bonus
+            return PatternSignal(
                 symbol=symbol,
-                pattern=PATTERN_TWO_B_TOP,
-                direction="bearish",
-                status="突破后跌回区间",
+                pattern=pattern,
+                direction=signal_direction,
+                status=status,
                 score=clamp(score),
-                detected_at=reentry_date,
+                detected_at=date,
                 details={
                     "box_start": pd.to_datetime(box.index[0]),
                     "box_end": pd.to_datetime(box.index[-1]),
                     "box_low": box_low,
                     "box_high": box_high,
+                    "box_range_pct": box_range_pct,
                     "break_date": break_date,
-                    "break_high": float(break_bar["High"]),
-                    "reentry_date": reentry_date,
-                    "reentry_open": reentry_open,
-                    "reentry_close": reentry_close,
-                    "reentry_price": reentry_price,
-                    "reentry_method": reentry_method,
-                    "reentry_delay_bars": 1,
+                    "break_open": bo,
+                    "break_high": bh,
+                    "break_low": bl,
+                    "break_close": bc,
+                    "break_body_pct": break_body,
+                    "break_penetration_pct": break_strength,
+                    "reentry_date": date,
+                    "reentry_open": ro,
+                    "reentry_high": rh,
+                    "reentry_low": rl,
+                    "reentry_close": rc,
+                    "reentry_body_pct": body,
+                    "reentry_price": price,
+                    "reentry_box_position": position,
+                    "reentry_method": method,
+                    "reentry_delay_bars": reentry_idx - break_idx,
+                    "reentry_gap_up": gap_reentry if is_bottom else False,
+                    "reentry_gap_down": gap_reentry if not is_bottom else False,
+                    "reentry_engulfed_break_body": engulfed,
+                    "reentry_returned_to_box": returned,
                     "latest_close": latest_close,
                 },
             )
-            if best_bear is None or signal.score > best_bear.score:
-                best_bear = signal
 
-        if max_reentry_bars > 1 and broke_up and (closed_up or not require_close_outside):
-            last_reentry_idx = min(len(recent) - 1, break_idx + max_reentry_bars)
-            for reentry_idx in range(break_idx + 2, last_reentry_idx + 1):
-                reentry_bar = recent.iloc[reentry_idx]
-                reentry_date = pd.to_datetime(recent.index[reentry_idx])
-                reentry_open = float(reentry_bar["Open"])
-                reentry_close = float(reentry_bar["Close"])
-                reentered_down_by_close = reentry_close <= box_high * (1 - reentry_buffer)
-                reentered_down_by_gap = (
-                    reentry_open <= box_high * (1 - reentry_buffer)
-                    and reentry_open < float(break_bar["Close"]) * (1 - reentry_buffer)
-                )
-                reentered_down = reentered_down_by_close or reentered_down_by_gap
-                reentry_price = reentry_close if reentered_down_by_close else reentry_open
-                reentry_method = "close" if reentered_down_by_close else "gap_open"
-                reentry_not_far_below = reentry_close >= box_low * 0.96 or reentered_down_by_gap
-                if not (reentered_down and reentry_not_far_below):
-                    continue
-
-                break_strength = (float(break_bar["High"]) - box_high) / box_high
-                reentry_strength = (box_high - reentry_price) / max(box_high - box_low, 1e-9)
-                score = 50 + (max_box_range - box_range_pct) * 140 + break_strength * 500 + reentry_strength * 16 + recency_bonus
-                signal = PatternSignal(
-                    symbol=symbol,
-                    pattern=PATTERN_TWO_B_TOP,
-                    direction="bearish",
-                    status="突破后跌回区间",
-                    score=clamp(score),
-                    detected_at=reentry_date,
-                    details={
-                        "box_start": pd.to_datetime(box.index[0]),
-                        "box_end": pd.to_datetime(box.index[-1]),
-                        "box_low": box_low,
-                        "box_high": box_high,
-                        "break_date": break_date,
-                        "break_high": float(break_bar["High"]),
-                        "reentry_date": reentry_date,
-                        "reentry_open": reentry_open,
-                        "reentry_close": reentry_close,
-                        "reentry_price": reentry_price,
-                        "reentry_method": reentry_method,
-                        "reentry_delay_bars": reentry_idx - break_idx,
-                        "latest_close": latest_close,
-                    },
-                )
-                if best_bear is None or signal.score > best_bear.score:
+        if bottom_break_ok:
+            for reentry_idx in range(break_idx + 1, min(len(recent), break_idx + max_reentry_bars + 1)):
+                signal = build_signal("bottom", reentry_idx)
+                if signal is not None and (best_bull is None or signal.score > best_bull.score):
+                    best_bull = signal
+                if signal is not None:
+                    break
+        if top_break_ok:
+            for reentry_idx in range(break_idx + 1, min(len(recent), break_idx + max_reentry_bars + 1)):
+                signal = build_signal("top", reentry_idx)
+                if signal is not None and (best_bear is None or signal.score > best_bear.score):
                     best_bear = signal
-                break
+                if signal is not None:
+                    break
 
     return [signal for signal in [best_bull, best_bear] if signal is not None]
 
 
-def detect_shadow_streak(
+def _detect_shadow_streak_legacy(
     frame: pd.DataFrame,
     symbol: str,
     params: dict[str, Any],
@@ -681,22 +608,12 @@ def detect_shadow_streak(
     # allowed_misses is kept configurable but defaults to 0.
     allowed_misses = max(0, int(settings.get("allowed_misses", 0)))
     required_days = max(1, days - allowed_misses)
-    # Support/resistance alignment tolerance, as a fraction of price: the
-    # window's extreme lows (support) / highs (resistance) must sit within this
-    # band to count as "踩在同一条水平线上". Modifiable via config.
-    level_tolerance_pct = float(settings.get("level_tolerance_pct", 0.015))
     # The relevant shadow must dominate the opposite one: lower shadow must be
     # longer than the upper shadow (and vice versa), so a "long lower leg" bar
     # is not confused with a high-volatility spinning top whose upper and lower
     # shadows are both long. dominance_ratio is the required multiple (default
     # 1.0 = strictly longer); raise it for a stronger requirement.
     dominance_ratio = max(0.0, float(settings.get("shadow_dominance_ratio", 1.0)))
-    # The window must be a sideways consolidation, NOT part of a down/up move:
-    # the bars' body midpoints ((open+close)/2) must all sit within a narrow
-    # horizontal band, and they must not march steadily lower/higher. This is
-    # what rejects "four long lower shadows that happen mid-downtrend". The band
-    # width is a fraction of price, modifiable via config.
-    sideways_tolerance_pct = float(settings.get("sideways_tolerance_pct", 0.02))
     confirm_bars = _confirm_bars(params)
 
     if days < 1 or len(recent) < days:
@@ -747,36 +664,6 @@ def detect_shadow_streak(
         if qualified_count < required_days:
             continue
 
-        # Alignment is measured on the BODY edge, not the shadow tip, and
-        # ignores candle colour: support (lower shadows) tests the alignment of
-        # each bar's body low = min(open, close); resistance (upper shadows)
-        # tests the body high = max(open, close).
-        if side == "lower":
-            level_prices = np.minimum(opens[start_idx : end_idx + 1], closes[start_idx : end_idx + 1])
-        else:
-            level_prices = np.maximum(opens[start_idx : end_idx + 1], closes[start_idx : end_idx + 1])
-        level_max = float(np.nanmax(level_prices))
-        level_min = float(np.nanmin(level_prices))
-        level_ref = (level_max + level_min) / 2.0
-        level_spread = level_max - level_min
-        level_spread_pct = level_spread / level_ref if level_ref else np.inf
-        # The body edges must sit within the tolerance band to count as a
-        # single horizontal support/resistance line.
-        if level_spread_pct > level_tolerance_pct:
-            continue
-
-        # Sideways / consolidation check: the four bars must trade horizontally,
-        # not step down (or up) as part of a trend. Use the body midpoints.
-        mids = (opens[start_idx : end_idx + 1] + closes[start_idx : end_idx + 1]) / 2.0
-        mid_ref = float(np.nanmean(mids))
-        mid_spread = float(np.nanmax(mids) - np.nanmin(mids))
-        mid_spread_pct = mid_spread / mid_ref if mid_ref else np.inf
-        # Net drift from the first bar to the last, as a fraction of price;
-        # a genuine consolidation drifts little either way.
-        net_drift_pct = abs(float(mids[-1] - mids[0])) / mid_ref if mid_ref else np.inf
-        if mid_spread_pct > sideways_tolerance_pct or net_drift_pct > sideways_tolerance_pct:
-            continue
-
         window_ratios = ratios[start_idx : end_idx + 1]
         qualified_ratios = window_ratios[window_mask]
         avg_ratio = float(np.nanmean(qualified_ratios))
@@ -796,22 +683,15 @@ def detect_shadow_streak(
         # bar can't dominate the score.
         avg_excess = min(avg_ratio - min_shadow_pct, 1.0)
         min_excess = min(min_ratio - min_shadow_pct, 1.0)
-        # Tighter alignment of the support/resistance line -> stronger signal.
-        alignment_bonus = max(0.0, 1.0 - level_spread_pct / level_tolerance_pct) * 15.0 if level_tolerance_pct else 0.0
         score = (
             45.0
             + avg_excess * 25.0
             + min_excess * 25.0
             + max(0, qualified_count - required_days) * 4.0
-            + alignment_bonus
             + recency_bonus
         )
         lower = side == "lower"
-        line_word = "支撑" if lower else "压力"
-        status = (
-            f"连续{days}日{'下' if lower else '上'}影线>实体{min_shadow_pct:.0%}"
-            f"，{line_word}位对齐(±{level_spread_pct:.1%})"
-        )
+        status = f"连续{days}日{'下' if lower else '上'}影线>实体{min_shadow_pct:.0%}"
 
         signal = PatternSignal(
             symbol=symbol,
@@ -830,20 +710,190 @@ def detect_shadow_streak(
                 "allowed_shadow_misses": allowed_misses,
                 "min_shadow_pct": min_shadow_pct,
                 "shadow_dominance_ratio": dominance_ratio,
-                "level_tolerance_pct": level_tolerance_pct,
-                "level_side": "body_low" if side == "lower" else "body_high",
-                "level_ref_price": level_ref,
-                "level_max_price": level_max,
-                "level_min_price": level_min,
-                "level_spread_pct": level_spread_pct,
-                "sideways_tolerance_pct": sideways_tolerance_pct,
-                "mid_spread_pct": mid_spread_pct,
-                "net_drift_pct": net_drift_pct,
                 "avg_shadow_pct": avg_ratio,
                 "min_observed_shadow_pct": min_ratio,
                 "max_observed_shadow_pct": max_ratio,
                 "avg_window_shadow_pct": avg_window_ratio,
                 "min_window_shadow_pct": min_window_ratio,
+                "streak_start_close": start_close,
+                "streak_end_close": end_close,
+                "streak_return_pct": streak_return,
+                "latest_close": latest_close,
+            },
+        )
+        if best is None or signal.score > best.score:
+            best = signal
+
+    return best
+
+
+def detect_shadow_streak(
+    frame: pd.DataFrame,
+    symbol: str,
+    params: dict[str, Any],
+    pattern: str,
+    side: str,
+) -> PatternSignal | None:
+    """Detect repeated rejection wicks around one support/resistance band.
+
+    ``days`` keeps the historical trading-day semantics.  ``bars`` is an
+    explicit override, which is useful on 4H data where the chart pattern is
+    defined by four candles rather than four trading days (eight candles).
+    """
+    recent = _recent(frame, _lookback_bars(params))
+    settings = params.get("shadow_streak", {})
+    explicit_bars = _configured_bar_count(settings.get("bars"))
+    window_bars = explicit_bars or _trading_days_to_bars(settings.get("days", 4), params, 4)
+    min_shadow_pct = float(settings.get("min_shadow_pct", 0.5))
+    allowed_misses = max(0, int(settings.get("allowed_misses", 0)))
+    required_bars = max(1, window_bars - allowed_misses)
+    dominance_ratio = max(0.0, float(settings.get("shadow_dominance_ratio", 1.0)))
+    level_tolerance_pct = max(0.0, float(settings.get("level_tolerance_pct", 0.015)))
+    sideways_tolerance_pct = max(0.0, float(settings.get("sideways_tolerance_pct", 0.02)))
+    max_body_range_pct = settings.get("max_body_range_pct")
+    max_body_range_pct = None if max_body_range_pct in (None, "") else max(0.0, float(max_body_range_pct))
+    tip_tolerance_pct = settings.get("tip_tolerance_pct")
+    tip_tolerance_pct = None if tip_tolerance_pct in (None, "") else max(0.0, float(tip_tolerance_pct))
+    min_close_location = settings.get("min_close_location")
+    min_close_location = None if min_close_location in (None, "") else max(0.0, min(1.0, float(min_close_location)))
+    confirm_bars = _confirm_bars(params)
+
+    if window_bars < 1 or len(recent) < window_bars:
+        return None
+
+    opens = recent["Open"].to_numpy(dtype=float)
+    highs = recent["High"].to_numpy(dtype=float)
+    lows = recent["Low"].to_numpy(dtype=float)
+    closes = recent["Close"].to_numpy(dtype=float)
+    ranges = highs - lows
+    bodies = np.abs(closes - opens)
+    lower_shadow = np.minimum(opens, closes) - lows
+    upper_shadow = highs - np.maximum(opens, closes)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lower_ratios = lower_shadow / bodies
+        upper_ratios = upper_shadow / bodies
+    lower_ratios = np.clip(np.nan_to_num(lower_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
+    upper_ratios = np.clip(np.nan_to_num(upper_ratios, nan=0.0, posinf=SHADOW_RATIO_CAP, neginf=0.0), 0.0, SHADOW_RATIO_CAP)
+
+    if side == "lower":
+        dominates = lower_shadow > upper_shadow * dominance_ratio
+        ratios = lower_ratios
+        level_values_all = np.minimum(opens, closes)
+        tip_values_all = lows
+    else:
+        dominates = upper_shadow > lower_shadow * dominance_ratio
+        ratios = upper_ratios
+        level_values_all = np.maximum(opens, closes)
+        tip_values_all = highs
+
+    body_range_ratios = np.divide(bodies, ranges, out=np.zeros_like(bodies), where=ranges > 0)
+    close_locations = np.divide(closes - lows, ranges, out=np.zeros_like(closes), where=ranges > 0)
+    qualified = (ratios > min_shadow_pct) & (ranges > 0) & (bodies > 0) & dominates
+    if max_body_range_pct is not None:
+        qualified &= body_range_ratios <= max_body_range_pct
+    if min_close_location is not None:
+        close_location_ok = (
+            close_locations >= min_close_location
+            if side == "lower"
+            else close_locations <= 1.0 - min_close_location
+        )
+        qualified &= close_location_ok
+
+    first_end = max(window_bars - 1, len(recent) - confirm_bars)
+    best: PatternSignal | None = None
+    for end_idx in range(first_end, len(recent)):
+        start_idx = end_idx - window_bars + 1
+        if start_idx < 0:
+            continue
+        window_mask = qualified[start_idx : end_idx + 1]
+        qualified_count = int(np.count_nonzero(window_mask))
+        if qualified_count < required_bars:
+            continue
+
+        window_ratios = ratios[start_idx : end_idx + 1]
+        qualified_ratios = window_ratios[window_mask]
+        level_values = level_values_all[start_idx : end_idx + 1][window_mask]
+        midpoint_values = ((opens + closes) / 2.0)[start_idx : end_idx + 1][window_mask]
+        tip_values = tip_values_all[start_idx : end_idx + 1][window_mask]
+        if level_values.size == 0:
+            continue
+        level_reference = float(np.median(level_values))
+        midpoint_reference = float(np.median(midpoint_values))
+        tip_reference = float(np.median(tip_values))
+        if min(level_reference, midpoint_reference, tip_reference) <= 0:
+            continue
+        level_spread_pct = float((np.max(level_values) - np.min(level_values)) / level_reference)
+        mid_spread_pct = float((np.max(midpoint_values) - np.min(midpoint_values)) / midpoint_reference)
+        net_drift_pct = float(abs(midpoint_values[-1] - midpoint_values[0]) / midpoint_reference)
+        tip_spread_pct = float((np.max(tip_values) - np.min(tip_values)) / tip_reference)
+        if level_spread_pct > level_tolerance_pct or mid_spread_pct > sideways_tolerance_pct or net_drift_pct > sideways_tolerance_pct:
+            continue
+        if tip_tolerance_pct is not None and tip_spread_pct > tip_tolerance_pct:
+            continue
+
+        avg_ratio = float(np.nanmean(qualified_ratios))
+        min_ratio = float(np.nanmin(qualified_ratios))
+        max_ratio = float(np.nanmax(qualified_ratios))
+        avg_window_ratio = float(np.nanmean(window_ratios))
+        min_window_ratio = float(np.nanmin(window_ratios))
+        streak_start = pd.to_datetime(recent.index[start_idx])
+        streak_end = pd.to_datetime(recent.index[end_idx])
+        start_close = float(closes[start_idx])
+        end_close = float(closes[end_idx])
+        latest_close = float(closes[-1])
+        streak_return = (end_close - start_close) / start_close if start_close else np.nan
+        recency_bonus = max(0.0, 8.0 - (len(recent) - end_idx - 1) * 2.0)
+        avg_excess = min(avg_ratio - min_shadow_pct, 1.0)
+        min_excess = min(min_ratio - min_shadow_pct, 1.0)
+        geometry_bonus = max(0.0, level_tolerance_pct - level_spread_pct) * 120
+        geometry_bonus += max(0.0, sideways_tolerance_pct - mid_spread_pct) * 80
+        geometry_bonus += max(0.0, sideways_tolerance_pct - net_drift_pct) * 60
+        if tip_tolerance_pct is not None:
+            geometry_bonus += max(0.0, tip_tolerance_pct - tip_spread_pct) * 80
+        score = 45.0 + avg_excess * 25.0 + min_excess * 25.0
+        score += max(0, qualified_count - required_bars) * 4.0 + recency_bonus + geometry_bonus
+
+        lower = side == "lower"
+        signal = PatternSignal(
+            symbol=symbol,
+            pattern=pattern,
+            direction="bullish" if lower else "bearish",
+            status=f"连续{window_bars}根{'下' if lower else '上'}影线>实体{min_shadow_pct:.0%}",
+            score=clamp(score),
+            detected_at=streak_end,
+            details={
+                "streak_start": streak_start,
+                "streak_end": streak_end,
+                "shadow_side": side,
+                "streak_days": window_bars,
+                "window_bars": window_bars,
+                "kline_interval": str(params.get("kline_interval", "1d")),
+                "qualified_shadow_days": qualified_count,
+                "required_shadow_days": required_bars,
+                "required_window_bars": required_bars,
+                "allowed_shadow_misses": allowed_misses,
+                "min_shadow_pct": min_shadow_pct,
+                "shadow_dominance_ratio": dominance_ratio,
+                "avg_shadow_pct": avg_ratio,
+                "min_observed_shadow_pct": min_ratio,
+                "max_observed_shadow_pct": max_ratio,
+                "avg_window_shadow_pct": avg_window_ratio,
+                "min_window_shadow_pct": min_window_ratio,
+                "level_side": "body_low" if lower else "body_high",
+                "level_ref_price": level_reference,
+                "level_min_price": float(np.min(level_values)),
+                "level_max_price": float(np.max(level_values)),
+                "level_spread_pct": level_spread_pct,
+                "level_tolerance_pct": level_tolerance_pct,
+                "sideways_tolerance_pct": sideways_tolerance_pct,
+                "mid_spread_pct": mid_spread_pct,
+                "net_drift_pct": net_drift_pct,
+                "tip_ref_price": tip_reference,
+                "tip_spread_pct": tip_spread_pct,
+                "tip_tolerance_pct": tip_tolerance_pct,
+                "max_body_range_pct": max_body_range_pct,
+                "min_close_location": min_close_location,
                 "streak_start_close": start_close,
                 "streak_end_close": end_close,
                 "streak_return_pct": streak_return,

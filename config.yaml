@@ -1,14 +1,81 @@
 universe:
   sources:
     - us_common
+    - nasdaq
+    - dow
+    - sp500
   screener_exchanges:
     - NASDAQ
     - NYSE
     - AMEX
   min_market_cap: 0
   max_symbols:
-  exclude_countries: []
-  china_name_keywords: []
+  exclude_countries:
+    - China
+    - Hong Kong
+    - Macau
+  china_name_keywords:
+    - China
+    - Chinese
+    - Hong Kong
+    - Beijing
+    - Shanghai
+    - Shenzhen
+    - Guangzhou
+    - Hangzhou
+    - Alibaba
+    - Baidu
+    - Bilibili
+    - Cango
+    - Dada
+    - DouYu
+    - ECARX
+    - Fanhua
+    - FinVolution
+    - Futu
+    - Full Truck Alliance
+    - GDS Holdings
+    - H World
+    - iQIYI
+    - KE Holdings
+    - Kingsoft Cloud
+    - Li Auto
+    - Miniso
+    - MOGU
+    - NetEase
+    - New Oriental
+    - NIO
+    - PDD
+    - Qifu Technology
+    - TAL Education
+    - Tencent
+    - Trip.com
+    - Vipshop
+    - Weibo
+    - XPeng
+    - ZTO Express
+    - Zhihu
+    - 51Talk
+    - 9988
+    - BABA
+    - BIDU
+    - BILI
+    - DADA
+    - EDU
+    - FUTU
+    - IQ
+    - JD
+    - LI
+    - MNSO
+    - NIO
+    - PDD
+    - TCOM
+    - TME
+    - TUIK
+    - VIPS
+    - WB
+    - XPEV
+    - ZTO
 
 data:
   provider: nasdaq
@@ -53,17 +120,30 @@ patterns:
     consolidation_days: 8
     max_box_range_pct: 0.08
     break_pct: 0.01
+    max_break_pct: 0.05
     reentry_buffer_pct: 0.002
     require_break_close_outside: false
     min_body_pct: 0.45
+    min_break_body_pct: 0.45
+    min_reentry_body_pct: 0.45
+    min_reentry_box_position: 0.55
+    min_box_contraction: 0.00
+    max_trend_slope_pct: 0.035
+    max_directional_bars: 5
+    max_reentry_extension_pct: 0.04
+    max_reentry_bars: 1
 
   shadow_streak:
     days: 4
+    bars:
     min_shadow_pct: 0.50
     allowed_misses: 0
     level_tolerance_pct: 0.015
-    shadow_dominance_ratio: 1.0
     sideways_tolerance_pct: 0.02
+    shadow_dominance_ratio: 1.0
+    tip_tolerance_pct: 0.015
+    max_body_range_pct: 0.45
+    min_close_location: 0.55
 
 chart:
   days: 300

@@ -141,8 +141,23 @@ def is_china_related(stock: StockInfo, exclude_countries: list[str], keywords: l
     if any(item.casefold() in country for item in exclude_countries):
         return True
 
+    # The screener's country field is not populated consistently for ADRs and
+    # foreign issuers.  Also check the company name and ticker so configured
+    # Chinese-concept markers still remove those rows when country is blank.
     name = stock.name.casefold()
-    return any(keyword.casefold() in name for keyword in keywords)
+    symbol = stock.symbol.casefold()
+    for keyword in keywords:
+        marker = str(keyword).strip().casefold()
+        if not marker:
+            continue
+        # Short markers are treated as ticker symbols only.  This prevents a
+        # marker such as ``LI`` or ``IQ`` from matching unrelated US company
+        # names merely because it appears as a pair of letters.
+        if marker == symbol:
+            return True
+        if len(marker) >= 4 and marker in name:
+            return True
+    return False
 
 
 def normalize_universe_sources(sources: list[str] | tuple[str, ...] | str | None) -> list[str]:

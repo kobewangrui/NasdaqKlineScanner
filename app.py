@@ -204,6 +204,15 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 step=0.002,
                 format="%.3f",
             )
+            config["patterns"]["two_b"]["max_break_pct"] = st.number_input(
+                "2B最大刺穿深度",
+                min_value=0.0,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.two_b.max_break_pct", 0.05)),
+                step=0.005,
+                format="%.3f",
+                help="限制假突破不能离开箱体太远，底部看最低价，顶部看最高价。",
+            )
             config["patterns"]["two_b"]["min_body_pct"] = st.number_input(
                 "2B大阴/大阳实体比例",
                 min_value=0.10,
@@ -220,27 +229,30 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 int(deep_get(config, "patterns.shadow_streak.days", 4)),
             )
             config["patterns"]["shadow_streak"]["days"] = shadow_days
+            shadow_bars = st.number_input(
+                "影线连续K线根数（0=按交易日换算）",
+                min_value=0,
+                max_value=40,
+                value=int(deep_get(config, "patterns.shadow_streak.bars", 0) or 0),
+                step=1,
+                help="4小时周期建议直接填4，表示最近连续4根4H K线；填0则沿用 days 设置。",
+            )
+            config["patterns"]["shadow_streak"]["bars"] = int(shadow_bars) or None
+            bars_per_day = 2 if timeframe_options[timeframe] == "4h" else 1
+            shadow_window = int(shadow_bars) or shadow_days * bars_per_day
             config["patterns"]["shadow_streak"]["allowed_misses"] = st.slider(
                 "影线允许不满足根数",
                 0,
-                max(0, shadow_days - 1),
-                min(int(deep_get(config, "patterns.shadow_streak.allowed_misses", 0)), max(0, shadow_days - 1)),
+                max(0, shadow_window - 1),
+                min(int(deep_get(config, "patterns.shadow_streak.allowed_misses", 0)), max(0, shadow_window - 1)),
             )
             config["patterns"]["shadow_streak"]["min_shadow_pct"] = st.number_input(
-                "影线占实体比例",
+                "影线占实体比例(每根须>此比例)",
                 min_value=0.10,
                 max_value=5.00,
                 value=float(deep_get(config, "patterns.shadow_streak.min_shadow_pct", 0.50)),
                 step=0.05,
                 format="%.2f",
-            )
-            config["patterns"]["shadow_streak"]["level_tolerance_pct"] = st.number_input(
-                "实体低/高点对齐容差(占价格比例)",
-                min_value=0.001,
-                max_value=0.100,
-                value=float(deep_get(config, "patterns.shadow_streak.level_tolerance_pct", 0.015)),
-                step=0.001,
-                format="%.3f",
             )
             config["patterns"]["shadow_streak"]["shadow_dominance_ratio"] = st.number_input(
                 "下影须大于上影倍数(下影>上影×)",
@@ -250,13 +262,111 @@ def build_runtime_config(base_config: dict[str, Any]) -> dict[str, Any]:
                 step=0.10,
                 format="%.2f",
             )
+            config["patterns"]["shadow_streak"]["level_tolerance_pct"] = st.number_input(
+                "实体支撑/压力位对齐容差",
+                min_value=0.0,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.shadow_streak.level_tolerance_pct", 0.015)),
+                step=0.005,
+                format="%.3f",
+                help="下影线比较各根K线实体低点；上影线比较实体高点。",
+            )
             config["patterns"]["shadow_streak"]["sideways_tolerance_pct"] = st.number_input(
-                "横向盘整容差(实体中枢波动占价格比例)",
-                min_value=0.005,
-                max_value=0.100,
+                "实体中点横盘容差",
+                min_value=0.0,
+                max_value=0.20,
                 value=float(deep_get(config, "patterns.shadow_streak.sideways_tolerance_pct", 0.02)),
                 step=0.005,
                 format="%.3f",
+            )
+            config["patterns"]["shadow_streak"]["tip_tolerance_pct"] = st.number_input(
+                "影线尖端对齐容差",
+                min_value=0.0,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.shadow_streak.tip_tolerance_pct", 0.015)),
+                step=0.005,
+                format="%.3f",
+            )
+            config["patterns"]["shadow_streak"]["max_body_range_pct"] = st.number_input(
+                "实体占整根K线最大比例",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(deep_get(config, "patterns.shadow_streak.max_body_range_pct", 0.45)),
+                step=0.05,
+                format="%.2f",
+            )
+            config["patterns"]["two_b"]["min_break_body_pct"] = st.number_input(
+                "2B突破K线实体比例",
+                min_value=0.10,
+                max_value=0.95,
+                value=float(deep_get(config, "patterns.two_b.min_break_body_pct", 0.45)),
+                step=0.05,
+                format="%.2f",
+            )
+            config["patterns"]["two_b"]["min_reentry_body_pct"] = st.number_input(
+                "2B确认K线实体比例",
+                min_value=0.10,
+                max_value=0.95,
+                value=float(deep_get(config, "patterns.two_b.min_reentry_body_pct", 0.45)),
+                step=0.05,
+                format="%.2f",
+            )
+            config["patterns"]["two_b"]["min_reentry_box_position"] = st.number_input(
+                "2B确认回箱体位置",
+                min_value=0.50,
+                max_value=0.95,
+                value=float(deep_get(config, "patterns.two_b.min_reentry_box_position", 0.55)),
+                step=0.05,
+                format="%.2f",
+                help="底部确认收盘需位于箱体上半区；顶部按镜像逻辑要求位于下半区。",
+            )
+            config["patterns"]["two_b"]["max_trend_slope_pct"] = st.number_input(
+                "2B箱体最大趋势斜率",
+                min_value=0.0,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.two_b.max_trend_slope_pct", 0.035)),
+                step=0.005,
+                format="%.3f",
+            )
+            config["patterns"]["two_b"]["max_directional_bars"] = st.number_input(
+                "2B箱体连续同向K线上限",
+                min_value=1,
+                max_value=20,
+                value=int(deep_get(config, "patterns.two_b.max_directional_bars", 5)),
+                step=1,
+            )
+            config["patterns"]["two_b"]["min_box_contraction"] = st.number_input(
+                "2B箱体后半段最小收缩比例",
+                min_value=0.0,
+                max_value=0.80,
+                value=float(deep_get(config, "patterns.two_b.min_box_contraction", 0.0)),
+                step=0.05,
+                format="%.2f",
+                help="设为0表示不强制收缩；例如0.20表示后半段波动至少收缩20%。",
+            )
+            config["patterns"]["two_b"]["max_reentry_extension_pct"] = st.number_input(
+                "2B回箱体允许的外扩",
+                min_value=0.0,
+                max_value=0.20,
+                value=float(deep_get(config, "patterns.two_b.max_reentry_extension_pct", 0.04)),
+                step=0.005,
+                format="%.3f",
+            )
+            config["patterns"]["two_b"]["max_reentry_bars"] = st.slider(
+                "2B突破后最多确认K线",
+                1,
+                max(1, int(confirm_days)),
+                max(1, min(int(deep_get(config, "patterns.two_b.max_reentry_bars", 1)), max(1, int(confirm_days)))),
+                step=1,
+            )
+            config["patterns"]["shadow_streak"]["min_close_location"] = st.number_input(
+                "收盘位置过滤（相对高低点）",
+                min_value=0.0,
+                max_value=1.0,
+                value=float(deep_get(config, "patterns.shadow_streak.min_close_location", 0.55)),
+                step=0.05,
+                format="%.2f",
+                help="下影要求收盘在上方区域；上影自动反向要求收盘在下方区域。",
             )
 
     config["universe"]["min_market_cap"] = min_market_cap_b * 100_000_000
@@ -445,7 +555,7 @@ def render_results(
 def main() -> None:
     st.set_page_config(page_title="美股K线形态扫描", layout="wide")
     st.title("美股K线形态扫描")
-    st.caption("覆盖 NASDAQ、NYSE、AMEX 普通股，支持日线/4小时K线筛选；免费行情源可能延迟。")
+    st.caption("覆盖 NASDAQ、NYSE、AMEX 美股普通股，并补充道琼斯、标普500成分股；已默认排除中概股，支持日线/4小时K线筛选。免费行情源可能延迟。")
 
     base_config = load_config()
     config = build_runtime_config(base_config)

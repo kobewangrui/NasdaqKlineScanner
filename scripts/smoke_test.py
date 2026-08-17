@@ -87,7 +87,7 @@ def test_two_b_bottom_allows_reentry_new_low() -> None:
     frame.loc[break_idx, "Low"] = 96.5
     frame.loc[reentry_idx, "Open"] = 97.8
     frame.loc[reentry_idx, "Low"] = 96.0
-    frame.loc[reentry_idx, "Close"] = 100.7
+    frame.loc[reentry_idx, "Close"] = 101.2
     signals = scan_patterns(
         frame,
         "TEST",
@@ -157,6 +157,53 @@ def test_two_b_bottom_rejects_gap_far_above_box() -> None:
     assert not any(signal.pattern == PATTERN_TWO_B_BOTTOM for signal in signals), [signal.pattern for signal in signals]
 
 
+def test_two_b_bottom_rejects_gap_open_with_far_close() -> None:
+    close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 98.2, 110.0, 102.0, 103.0]
+    frame = make_frame(close)
+    break_idx = frame.index[-4]
+    reentry_idx = frame.index[-3]
+    frame.loc[break_idx, "Low"] = 96.5
+    frame.loc[reentry_idx, ["Open", "High", "Low", "Close"]] = [100.5, 111.0, 100.4, 110.0]
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.08, "break_pct": 0.01},
+        },
+        enabled_patterns={PATTERN_TWO_B_BOTTOM},
+    )
+    assert not any(signal.pattern == PATTERN_TWO_B_BOTTOM for signal in signals), [signal.pattern for signal in signals]
+
+
+def test_two_b_allows_delayed_reentry_when_configured() -> None:
+    close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 98.2, 98.8, 101.4, 102.0, 103.0]
+    frame = make_frame(close)
+    break_idx = frame.index[-5]
+    reentry_idx = frame.index[-3]
+    frame.loc[break_idx, "Low"] = 96.5
+    frame.loc[reentry_idx, ["Open", "High", "Low", "Close"]] = [98.9, 102.0, 98.5, 101.4]
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {
+                "consolidation_days": 8,
+                "max_box_range_pct": 0.08,
+                "break_pct": 0.01,
+                "max_reentry_bars": 2,
+            },
+        },
+        enabled_patterns={PATTERN_TWO_B_BOTTOM},
+    )
+    bottom = next((signal for signal in signals if signal.pattern == PATTERN_TWO_B_BOTTOM), None)
+    assert bottom is not None, [signal.pattern for signal in signals]
+    assert bottom.details.get("reentry_delay_bars") == 2, bottom.details
+
+
 def test_two_b_bottom_rejects_non_bearish_break() -> None:
     close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 98.2, 101.4, 102.0, 103.0]
     frame = make_frame(close)
@@ -201,8 +248,10 @@ def test_two_b_top_gap_open_reentry() -> None:
     break_idx = frame.index[-4]
     reentry_idx = frame.index[-3]
     frame.loc[break_idx, "High"] = 104.5
-    frame.loc[reentry_idx, "Open"] = 101.0
-    frame.loc[reentry_idx, "Low"] = 100.5
+    frame.loc[reentry_idx, "Open"] = 101.5
+    frame.loc[reentry_idx, "High"] = 102.0
+    frame.loc[reentry_idx, "Low"] = 100.2
+    frame.loc[reentry_idx, "Close"] = 100.3
     signals = scan_patterns(
         frame,
         "TEST",
@@ -216,6 +265,62 @@ def test_two_b_top_gap_open_reentry() -> None:
     top = next((signal for signal in signals if signal.pattern == PATTERN_TWO_B_TOP), None)
     assert top is not None, [signal.pattern for signal in signals]
     assert top.details.get("reentry_method") == "gap_open", top.details
+
+
+def test_two_b_top_rejects_gap_open_with_far_close() -> None:
+    close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 103.5, 94.0, 101.0, 100.0]
+    frame = make_frame(close)
+    break_idx = frame.index[-4]
+    reentry_idx = frame.index[-3]
+    frame.loc[break_idx, "High"] = 104.5
+    frame.loc[reentry_idx, ["Open", "High", "Low", "Close"]] = [101.5, 102.0, 93.0, 94.0]
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.08, "break_pct": 0.01},
+        },
+        enabled_patterns={PATTERN_TWO_B_TOP},
+    )
+    assert not any(signal.pattern == PATTERN_TWO_B_TOP for signal in signals), [signal.pattern for signal in signals]
+
+
+def test_two_b_rejects_deep_break() -> None:
+    close = [100, 101, 100.5, 101.2, 100.9, 100.6, 101, 100.8, 90.0, 101.4, 102.0, 103.0]
+    frame = make_frame(close)
+    break_idx = frame.index[-4]
+    frame.loc[break_idx, "Low"] = 88.0
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.08, "break_pct": 0.01},
+        },
+        enabled_patterns={PATTERN_TWO_B_BOTTOM},
+    )
+    assert not any(signal.pattern == PATTERN_TWO_B_BOTTOM for signal in signals), [signal.pattern for signal in signals]
+
+
+def test_two_b_rejects_strong_box_trend() -> None:
+    close = [100, 101, 102, 103, 104, 105, 106, 107, 98.2, 101.4, 102.0, 103.0]
+    frame = make_frame(close)
+    break_idx = frame.index[-4]
+    frame.loc[break_idx, "Low"] = 96.5
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 3,
+            "two_b": {"consolidation_days": 8, "max_box_range_pct": 0.20, "break_pct": 0.01},
+        },
+        enabled_patterns={PATTERN_TWO_B_BOTTOM},
+    )
+    assert not any(signal.pattern == PATTERN_TWO_B_BOTTOM for signal in signals), [signal.pattern for signal in signals]
 
 
 def test_head_shoulders_top() -> None:
@@ -490,6 +595,73 @@ def test_lower_shadow_streak_accepts_sideways() -> None:
     assert signal.details.get("mid_spread_pct", 1.0) <= 0.02, signal.details
 
 
+def test_shadow_streak_four_hour_explicit_bars() -> None:
+    # On 4H data, bars=4 must mean four candles rather than four trading days.
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100, 100, 100])
+    for idx in frame.index[-4:]:
+        frame.loc[idx, ["Open", "High", "Low", "Close"]] = [100.0, 101.5, 97.0, 101.0]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 1,
+            "kline_interval": "4h",
+            "shadow_streak": {"days": 4, "bars": 4, "min_shadow_pct": 0.5},
+        },
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
+    assert signal is not None, [item.pattern for item in signals]
+    assert signal.details.get("window_bars") == 4, signal.details
+    assert signal.details.get("kline_interval") == "4h", signal.details
+
+
+def test_shadow_streak_four_hour_days_fallback() -> None:
+    # Without bars, four trading days still map to eight 4H candles.
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100, 100, 100, 100, 100])
+    for idx in frame.index[-8:]:
+        frame.loc[idx, ["Open", "High", "Low", "Close"]] = [100.0, 101.5, 97.0, 101.0]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 1,
+            "kline_interval": "4h",
+            "shadow_streak": {"days": 4, "min_shadow_pct": 0.5},
+        },
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    signal = next((item for item in signals if item.pattern == PATTERN_FOUR_LOWER_SHADOW), None)
+    assert signal is not None, [item.pattern for item in signals]
+    assert signal.details.get("window_bars") == 8, signal.details
+
+
+def test_shadow_streak_rejects_unaligned_tips_when_configured() -> None:
+    frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
+    for idx, low in zip(frame.index[-4:], [97.0, 96.0, 95.0, 94.0]):
+        frame.loc[idx, ["Open", "High", "Low", "Close"]] = [100.0, 101.5, low, 101.0]
+
+    signals = scan_patterns(
+        frame,
+        "TEST",
+        {
+            "lookback_days": 60,
+            "confirm_days": 1,
+            "shadow_streak": {
+                "days": 4,
+                "min_shadow_pct": 0.5,
+                "tip_tolerance_pct": 0.015,
+            },
+        },
+        enabled_patterns={PATTERN_FOUR_LOWER_SHADOW},
+    )
+    assert not signals, [signal.details for signal in signals]
+
+
 def test_four_upper_shadow_streak() -> None:
     frame = make_frame([100, 101, 102, 101, 100, 99, 100, 100, 100, 100])
     for idx in frame.index[-4:]:
@@ -532,9 +704,14 @@ if __name__ == "__main__":
     test_two_b_four_hour_uses_trading_day_windows()
     test_two_b_bottom_rejects_reentry_without_return_to_box()
     test_two_b_bottom_rejects_gap_far_above_box()
+    test_two_b_bottom_rejects_gap_open_with_far_close()
+    test_two_b_allows_delayed_reentry_when_configured()
     test_two_b_bottom_rejects_non_bearish_break()
     test_two_b_bottom_rejects_non_bullish_reentry()
     test_two_b_top_gap_open_reentry()
+    test_two_b_top_rejects_gap_open_with_far_close()
+    test_two_b_rejects_deep_break()
+    test_two_b_rejects_strong_box_trend()
     test_head_shoulders_top()
     test_top_fractal_uses_only_high_and_low()
     test_bottom_fractal_ignores_candle_colours()
@@ -548,6 +725,9 @@ if __name__ == "__main__":
     test_lower_shadow_streak_rejects_spinning_tops()
     test_lower_shadow_streak_rejects_downtrend()
     test_lower_shadow_streak_accepts_sideways()
+    test_shadow_streak_four_hour_explicit_bars()
+    test_shadow_streak_four_hour_days_fallback()
+    test_shadow_streak_rejects_unaligned_tips_when_configured()
     test_four_upper_shadow_streak()
     test_tradingview_chart_html()
     print("smoke tests passed")

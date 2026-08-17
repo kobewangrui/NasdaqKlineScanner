@@ -57,10 +57,32 @@ def migrate_user_config(config_path: Path) -> None:
     if not isinstance(universe, dict):
         return
 
+    # Carry the bundled universe defaults into an existing installation.  The
+    # user config is intentionally persistent, so changing config.yaml alone
+    # would otherwise leave older installs on the previous narrow universe or
+    # with Chinese-stock filters disabled.
+    bundled_defaults: dict = {}
+    bundled_config = resource_path("config.yaml")
+    try:
+        with bundled_config.open("r", encoding="utf-8") as handle:
+            bundled = yaml.safe_load(handle) or {}
+        bundled_defaults = bundled.get("universe", {}) if isinstance(bundled, dict) else {}
+    except Exception:
+        bundled_defaults = {}
+
     changed = False
-    if universe.get("sources") == ["nasdaq", "dow", "sp500"]:
-        universe["sources"] = ["us_common"]
+    bundled_sources = bundled_defaults.get("sources")
+    if universe.get("sources") in (["nasdaq", "dow", "sp500"], ["us_common"]):
+        if isinstance(bundled_sources, list) and bundled_sources:
+            universe["sources"] = list(bundled_sources)
+        else:
+            universe["sources"] = ["us_common", "nasdaq", "dow", "sp500"]
         changed = True
+
+    for key in ("exclude_countries", "china_name_keywords"):
+        if not universe.get(key) and bundled_defaults.get(key):
+            universe[key] = list(bundled_defaults[key])
+            changed = True
 
     if universe.get("min_market_cap") == 20_000_000_000:
         universe["min_market_cap"] = 0
