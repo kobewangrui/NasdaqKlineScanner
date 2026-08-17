@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime
+from collections import Counter
 from pathlib import Path
 import time
 from typing import Any
@@ -443,13 +444,26 @@ def persist_monitor_output(
     return write_signals(results, output_path)
 
 
-def render_data_status(freshness: dict[str, Any], universe_size: int, histories_size: int) -> None:
+def render_data_status(
+    freshness: dict[str, Any],
+    universe_size: int,
+    histories_size: int,
+    exchange_counts: dict[str, int] | None = None,
+) -> None:
     col1, col2, col3, col4, col5 = st.columns(5)
-    col1.metric("数据源", str(freshness.get("provider", "-")).upper())
+    # This is the historical-price provider, not the exchange universe.
+    col1.metric("行情接口", str(freshness.get("provider", "-")).upper())
     col2.metric("股票池", universe_size)
     col3.metric("有K线", histories_size)
     col4.metric("最新K线", freshness.get("latest_bar_date") or "-")
     col5.metric("滞后天数", "-" if freshness.get("age_days") is None else freshness.get("age_days"))
+
+    if exchange_counts:
+        breakdown = "、".join(
+            f"{exchange}: {count}"
+            for exchange, count in sorted(exchange_counts.items())
+        )
+        st.caption(f"股票池交易所构成：{breakdown}（行情接口为 NASDAQ，不代表只扫描 NASDAQ 股票）")
 
     if freshness.get("is_stale"):
         st.warning(f"数据校验：{freshness.get('status')}")
@@ -473,7 +487,8 @@ def render_results(
     freshness: dict[str, Any] | None = None,
 ) -> None:
     if freshness:
-        render_data_status(freshness, len(universe), len(histories))
+        exchange_counts = Counter((stock.exchange or "UNKNOWN").upper() for stock in universe)
+        render_data_status(freshness, len(universe), len(histories), dict(exchange_counts))
 
     results = signals_to_frame(signals, universe)
     if results.empty:
